@@ -83,6 +83,17 @@ describe('taskbar character and calendar readings',()=>{
 });
 
 describe('compact live farm totals without event storage',()=>{
+  it('emits selected ordinary items once and keeps actual cards in the card category',()=>{
+    const {farm}=fixture();baseline(farm);
+    const card=incoming(1100,1,4317),item=incoming(1120,2,603),storage=incoming(1130,1,603);
+    Object.assign(card.rawData!,{itemType:6});
+    Object.assign(storage.rawData!,{inventorySource:'storage'});
+    const input=replay([card,item,storage,incoming(1140,1,600)],1800);
+    const selection=new Set([4317,603]);
+    expect(farm.observe(input,metadata,who,undefined,selection)).toMatchObject([
+      {category:'card',itemId:4317},{category:'selected-item',itemId:603,quantity:2}]);
+    expect(farm.observe(input,metadata,who,undefined,selection)).toEqual([]);
+  });
   it('uses a reference label without turning a receipt into a rare drop',()=>{
     const {farm,db}=fixture();baseline(farm);
     expect(farm.observe(replay([incoming(100,1,4001)],800),metadata,who)).toEqual([]);

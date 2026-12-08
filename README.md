@@ -33,6 +33,10 @@ Use **Main window** or **Esc** to return to the full app. The **×** button clos
 - Under **Card and costume sounds**, choose a default sound for each category or give a particular card or costume its own sound. Use **Test** to hear your selection. A step-by-step guide is available at the bottom of the settings page.
 - **Finance** lists card and costume gains separately. **EXP gains** shows supported personal EXP changes and can compare compatible recordings. An unavailable EXP reading stays unknown.
 
+## Optional Discord notifications
+
+In **Notification settings → Discord Integration**, save your own channel webhook and choose which events to send. Use **Send Test Notification** to check the destination. Automatic notifications are off by default. When enabled, messages include the character name and the selected event details. MIDGARD encrypts the webhook using the operating system and keeps Replay files on your computer.
+
 ## Data and offline use
 
 The Windows app processes Replays, preferences, audio and character data on your computer. It reads the game’s Replay folder without writing to it. The catalog, EXP table, interface art and built-in loot chime ship with the application. The first launch creates a local SQLite profile. Gameplay tracking and language switching work offline.

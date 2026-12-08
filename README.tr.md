@@ -4,7 +4,7 @@
 
 Ragnarok Zero Global / Skadi için Windows masaüstü takip aracı. Birden fazla karakterin Replay kaydını birlikte izler. Görev çubuğu modunda her karakterin son ganimetlerini, gün içindeki adetlerini, çanta ağırlığını ve Replay’de görülen Zeny hareketlerini gösterir.
 
-Taşınabilir Windows uygulaması tamamen çevrimdışı çalışır. Katalog uygulamanın içinde gelir. Replay, ayarlar, sesler ve karakter kayıtları bilgisayarda işlenir. Çalışma sırasında dış API bağlantıları kapalıdır.
+Varsayılan ayarlarla Replay takibi çevrimdışı çalışır. Katalog uygulamanın içinde gelir. Replay, ayarlar, sesler ve karakter kayıtları bilgisayarda işlenir. İsteğe bağlı Discord bildirimleri açıldığında seçtiğin olaylar karakter adıyla kanalına gönderilir.
 
 ![Görev çubuğunda ağırlık eşiğine ulaşan karakter](docs/images/taskbar-weight.png)
 
@@ -23,6 +23,14 @@ Ana pencerenin üstünde **Görev çubuğu modu** düğmesinin yanındaki **ENG*
 Av Ekibi panelinin başlığını sürükleyerek konumunu değiştirebilir, raptiyeyle üstte tutabilir, dikey veya yatay görünüm seçebilirsin. Başlıkta günlük ekip toplamları görünür. Bir karaktere tıklayınca başlık o karakterin değerlerini, satır da ayrıntılarını gösterir. **Tahmini Zeny**, günün ganimetlerinin Finans’taki fiyatlarla değeridir. **Cüzdan**, Replay’den son okunan bakiyedir. **Ana pencere** veya **Esc** ile tam görünüme dönebilirsin.
 
 **Finans** kart ve kostüm kazanımlarını ayrı gösterir. **EXP Kazanımı** desteklenen Replay verilerini ve doğrulanabilen kayıt karşılaştırmalarını kullanır. Kayıtta bulunmayan değerler için uygulama eksik bilgiyi belirtir.
+
+## Discord bildirimleri
+
+**Bildirim ayarları → Discord Entegrasyonu** bölümünde kanalınızın webhook adresini yapıştırıp kaydedin. **Test Bildirimi Gönder** düğmesi kanala bir deneme mesajı yollar. İstediğiniz olayları seçip **Discord bildirimlerini etkinleştir** seçeneğini açın. İlk kurulumda tüm gönderimler kapalıdır.
+
+Midgard Live, kayıt sahibinin ölümü, sunucunun bildirdiği bağlantı kesintisi, Base ve Job seviye artışı, harita değişimi ve doğrulanmış kart, kostüm veya seçili eşya kazanımları için bildirim gönderebilir. Eşya seçimlerini mevcut genel ve karaktere özel bildirim kurallarından okur. Kayıt açılırken geçmiş olaylar sessizce işlenir.
+
+Webhook adresi işletim sisteminin güvenli deposuyla şifrelenir. Replay analizi bilgisayarınızda çalışır. Gönderim kuyruğu yalnız bellekte tutulur. Discord istek sınırı bildirdiğinde kuyruk bekler. İki dakika içinde gönderilemeyen mesajların süresi dolar. Teslim sonucu belirsiz bir isteği tekrarlamak aynı mesajı iki kez gönderebileceği için uygulama o isteği tekrar göndermez.
 
 ## Kaynaktan çalıştırma
 

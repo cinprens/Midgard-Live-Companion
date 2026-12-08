@@ -21,3 +21,12 @@ game-names.local.json.*.tmp
 .env.*
 *.log
 coverage/
+/build/*
+!/build/icon.ico
+!/build/icon.png
+!/build/audio/
+/build/audio/*
+!/build/audio/*.wav
+.DS_Store
+*.tmp
+verification/

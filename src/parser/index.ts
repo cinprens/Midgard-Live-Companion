@@ -1,5 +1,6 @@
 import { decodePacket, decryptChunk, deriveKeys, readHeader, readKoreanZ } from 'rrfparser';
 import type { CryptKeys } from 'rrfparser';
+import {DISCONNECT_PACKET, isServerDisconnect} from './disconnect';
 import { analyzeEvents, emptySummary } from './analysis';
 import { decodeItemObservation, ITEM_PACKET_IDS, summarizeItemObservations } from './items';
 import { decodeTelemetry, decodeSessionTelemetry, TELEMETRY_PACKET_IDS, summarizeLiveTelemetry } from './telemetry';
@@ -235,6 +236,11 @@ export function parseReplay(buffer: ArrayBuffer, filename: string): ParsedReplay
         else {lastServerClockTick=new DataView(chunk.data.buffer,chunk.data.byteOffset,6).getUint32(2,true);result.events.push({id:`packet-${chunk.order}`,timestamp:chunk.time,eventType:'server-time',packetId:id,mapId:currentMap,confidence:'certain',rawData:{serverTick:lastServerClockTick,source:'server-clock-sample',deathTick:false}});}
         continue;
       }
+      if (idNumber === DISCONNECT_PACKET && !initialOrders.has(chunk.order) && isServerDisconnect(chunk.data)) {
+        result.events.push({id: `packet-${chunk.order}`, timestamp: chunk.time, timedPacketOrder: chunk.timedOrder,
+          eventType: 'disconnect', packetId: id, confidence: 'certain', attribution: 'personal'});
+        continue;
+      }
       if (TELEMETRY_PACKET_IDS.has(idNumber)) {
         const telemetry = decodeTelemetry(chunk.data);
         const base = { id: `packet-${chunk.order}`, timestamp: chunk.time, packetId: id, mapId: currentMap, confidence: 'certain' as const };
@@ -255,6 +261,7 @@ export function parseReplay(buffer: ArrayBuffer, filename: string): ParsedReplay
             if (statusKey === 'jobLevel' && previousLevel !== null && amount < previousLevel) deathJobTrack = null;
             if (previousLevel !== null && amount > previousLevel) {
               result.events.push({ ...base, id: `${base.id}-level`, eventType: 'level-up', actorId: metadata.playerId ?? undefined,
+                timedPacketOrder: chunk.timedOrder,
                 amount, expKind: statusKey === 'baseLevel' ? 'base' : 'job', attribution: 'personal',
                 rawData: { levelType: statusKey === 'baseLevel' ? 'base' : 'job', previousLevel, source: 'self-level-change' } });
             }
@@ -377,7 +384,8 @@ export function parseReplay(buffer: ArrayBuffer, filename: string): ParsedReplay
         entities.clear();
         seenDeaths.clear();
         groundItems.clear();
-        result.events.push({ ...base, eventType: 'map', mapId: currentMap, confidence: 'certain' });
+        result.events.push({ ...base, eventType: 'map', mapId: currentMap, confidence: 'certain',
+          timedPacketOrder: base.mapId && base.mapId !== currentMap ? chunk.timedOrder : undefined });
       } else if (decoded.type === 'vanish') {
         const data = decoded.data;
         const entity = entities.get(data.aid);
@@ -389,6 +397,7 @@ export function parseReplay(buffer: ArrayBuffer, filename: string): ParsedReplay
         seenDeaths.add(data.aid);
         if (metadata.playerId != null && data.aid === metadata.playerId) {
           result.events.push({ ...base, id: `${base.id}-player-death`, eventType: 'player-death', actorId: metadata.playerId, targetId: data.aid,
+            timedPacketOrder: chunk.timedOrder,
             entityKind: 'pc', confidence: 'certain', attribution: 'personal', rawData: { source: 'own-death-vanish', observedDeath: true,
               baseLevel: levels.baseLevel, jobLevel: levels.jobLevel, jobTrack: deathJobTrack, lifecycleId: entity?.lifecycleId ?? null, mapEpoch } });
         }

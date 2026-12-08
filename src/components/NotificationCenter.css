@@ -99,3 +99,13 @@
   .notice-composer { padding: 13px; }
   .notice-detail { margin-left: 17px; }
 }
+.discord-settings { margin: 15px 0; }
+.discord-settings > summary { cursor: pointer; padding: 14px 16px; }
+.discord-settings > summary span { color: var(--a-muted); margin-inline-start: 12px; font-size: 12px; }
+.discord-options { display: grid; justify-items: start; gap: 12px; padding: 0 16px 16px; }
+.discord-options p { margin: 0; color: var(--a-muted); font-size: 13px; }
+.discord-options form, .discord-options fieldset { display: flex; gap: 10px; align-items: end; flex-wrap: wrap; width: 100%; }
+.discord-options form label { display: grid; flex: 1; gap: 4px; min-width: min(230px, 100%); }
+.discord-options input[type=password] { width: 100%; }
+.discord-options fieldset { border: 1px solid var(--a-border); border-radius: 6px; padding: 10px; }
+.discord-options input[type=checkbox] { margin-inline-end: 6px; }

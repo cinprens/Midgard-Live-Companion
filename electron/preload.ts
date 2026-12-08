@@ -11,6 +11,9 @@ function mergeState(state:AppState):AppState {
 }
 
 const api: DesktopAPI = {
+  getDiscordSettings: () => ipcRenderer.invoke('midgard:discord-get'),
+  setDiscordSettings: patch => ipcRenderer.invoke('midgard:discord-set',patch),
+  testDiscordNotification: () => ipcRenderer.invoke('midgard:discord-test'),
   onRareDrop(callback) {
     const listener = (_: Electron.IpcRendererEvent, drop: import('../src/shared/rare-drop').RareDropEvent) => callback(drop);
     ipcRenderer.on('midgard:rare-drop', listener);

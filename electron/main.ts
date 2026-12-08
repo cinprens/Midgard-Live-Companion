@@ -1,4 +1,8 @@
-import { app, BaseWindow, WebContentsView, dialog, ipcMain, session, type Session, type WebContents } from 'electron';
+import { app, BaseWindow, WebContentsView, dialog, ipcMain, safeStorage, session, type Session, type WebContents } from 'electron';
+import {DiscordPreferences} from './discord-settings';
+import {DiscordDelivery} from './discord-delivery';
+import {DiscordEvents} from './discord-events';
+import type {DiscordSettingsPatch} from '../src/shared/discord';
 import {compareReplayFiles, compareTrackedReplays} from './replay-experience-comparison';
 import { randomUUID } from 'node:crypto';
 import { mkdir,realpath,writeFile } from 'node:fs/promises';
@@ -8,9 +12,9 @@ import type { AppState, ManualCharacterInput } from '../src/shared/types';
 import {killDailyDate} from '../src/shared/kill-daily';
 import type {RareDropEvent} from '../src/shared/rare-drop';
 import {usesSelectedItemSound} from '../src/domain/alert-targets';
-import type {RarePickup} from './compact-farm-store';
+import type {ObservedPickup} from './compact-farm-store';
 import type { ParsedReplay } from '../src/parser/types';
-import { ALERT_KINDS, GLASS_BEAD_ITEM_ID, NotificationEngine, createDefaultAlertPreferences, validateAlertPreferences, type AlertKind, type LiveNotification } from '../src/domain/notifications';
+import { ALERT_KINDS, GLASS_BEAD_ITEM_ID, OLD_BLUE_BOX_ITEM_ID, selectedItemIds, NotificationEngine, createDefaultAlertPreferences, validateAlertPreferences, type AlertKind, type LiveNotification } from '../src/domain/notifications';
 import { MonsterDeathAlertEngine } from '../src/domain/monster-death-alerts';
 import { ReplayClockStore } from '../src/domain/replay-clock';
 import type { ReplayClockReferenceInput } from '../src/shared/replay-clock';
@@ -55,6 +59,9 @@ let preferences:LivePreferenceStore;
 let rareDropSounds:RareDropSoundLibrary;
 let sceneDurations=readSceneDurations(undefined);
 let notifications:NotificationEngine;
+let discordPreferences:DiscordPreferences;
+let discordDelivery:DiscordDelivery;
+const discordEvents=new DiscordEvents();
 let monsterAlerts:MonsterDeathAlertEngine;
 const replayClock=new ReplayClockStore();
 let browserSession:Session;
@@ -152,7 +159,7 @@ function state():AppState{
   const current=memory.applyIdentities(live.snapshot());
   if (taskbarWindow?.active) taskbarWindow.setRows(groupLiveSources(current.streams).size);
   const currentIds=new Set(current.streams.map(stream=>stream.id));
-  for(const id of knownLiveStreams)if(!currentIds.has(id)){notifications.remove(id);monsterAlerts.remove(id);expansionAlerts.removeStream(id);experience.remove(id);knownLiveStreams.delete(id);}
+  for(const id of knownLiveStreams)if(!currentIds.has(id)){notifications.remove(id);discordEvents.remove(id);monsterAlerts.remove(id);expansionAlerts.removeStream(id);experience.remove(id);knownLiveStreams.delete(id);}
   for(const id of currentIds)knownLiveStreams.add(id);
   expansion.autoFarm.syncStatuses(current.streams);
   const farm=expansion.autoFarm;
@@ -235,19 +242,28 @@ function observeSnapshot(parsed:ParsedReplay,meta:StableSnapshotMeta):void{
   if(selectedTrack!==undefined&&(selectedTrack===null?experienceView?.jobTrackSource==='manual':experienceView?.jobTrack!==selectedTrack||experienceView?.jobTrackSource!=='manual'))experience.setJobTrack(meta.streamId,selectedTrack);
   }
   if(stream?.character)try{expansion.observeReplay(parsed,{...meta,recordingId,includeExperience:EXPERIENCE_ENABLED},stream.character);}catch(error){expansionError=errorText(error);observationError??=error;}
-  let pickups:RarePickup[]=[];
+  const characterKey=stream?.character?.key??`unassigned:${meta.streamId}`;
+  const globalPreferences=notifications.getPreferences();
+  const effectivePreferences=expansionAlerts.effective(characterKey,globalPreferences);
+  const selectedItems=discordPreferences.allows('selected-item') ?
+    new Set([...globalPreferences.selectedCardIds,...selectedItemIds(effectivePreferences),
+      ...(effectivePreferences.enabled['old-blue-box']?[OLD_BLUE_BOX_ITEM_ID]:[])]) : undefined;
+  let pickups:ObservedPickup[]=[];
   if(stream?.character)try{
-    pickups=expansion.autoFarm.observe(parsed,{...meta,recordingId,bootstrap:meta.initial,includeReplayHistory:parsed.events.some(event=>event.rawData?.inventoryHistoryReliable===true)},stream.character,id=>localRareCategories.get(id))??[];
+    pickups=expansion.autoFarm.observe(parsed,{...meta,recordingId,bootstrap:meta.initial,includeReplayHistory:parsed.events.some(event=>event.rawData?.inventoryHistoryReliable===true)},stream.character,id=>localRareCategories.get(id),selectedItems)??[];
   }catch(error){expansionError=errorText(error);observationError??=error;}
   if(stream?.character)try{expansion.killCount.observe(parsed,{...meta,recordingId},stream.character);}catch(error){expansionError=errorText(error);observationError??=error;}
   if(stream?.character)try{expansion.huntAnalytics.observe(parsed,{...meta,recordingId},stream.character);}catch(error){expansionError=errorText(error);observationError??=error;}
   if((EXPERIENCE_ENABLED||SOLO_EXPERIENCE_ENABLED)&&stream?.character)try{expansion.killExperience.observe(parsed,{...meta,recordingId},stream.character);}catch(error){expansionError=errorText(error);observationError??=error;}
   if(stream?.character)try{expansion.targetHunt.setTargets({monsterIds:notifications.getPreferences().selectedMonsterIds});expansion.targetHunt.observe(parsed,{...meta,recordingId,bootstrap:meta.initial},stream.character);}catch(error){expansionError=errorText(error);observationError??=error;}
-  const characterKey=stream?.character?.key??`unassigned:${meta.streamId}`;
   const alertSnapshot={streamId:meta.streamId,characterKey,character:stream?.character?.name??parsed.summary.characterName??meta.filename,recordingId,recordingContentHash:meta.hash,recordIdentityVerified:parsed.summary.startedAt!==null&&parsed.summary.playerId!==null&&parsed.summary.characterName!==null,events:parsed.events,telemetry:parsed.summary.liveTelemetry,reset:meta.recordingReset||meta.initial,incremental:parsed.incremental?.delta,playerId:parsed.summary.playerId,mapName:parsed.summary.mapName};
-  const globalPreferences=notifications.getPreferences();
-  const effectivePreferences=expansionAlerts.effective(characterKey,globalPreferences);
+  const discordCharacter=parsed.summary.characterName || (stream?.character?.source==='manual'?stream.character.name:'Karakter');
+  discordEvents.observe(parsed,{streamId:meta.streamId,recordingId,initial:meta.initial,recordingReset:meta.recordingReset},
+    pickups,discordCharacter,discordPreferences.enabled?(kind,message)=>{
+      if(discordPreferences.allows(kind))discordDelivery.enqueue(kind,uiLanguage.text(message));
+    }:undefined);
   for(const pickup of pickups){
+    if(pickup.category==='selected-item')continue;
     localRareCategories.set(pickup.itemId,pickup.category);
     const drop:RareDropEvent={...pickup,streamId:meta.streamId,character:alertSnapshot.character,characterKey,
       at:Date.parse(meta.observedAt),
@@ -314,6 +330,9 @@ function registerIpc():void{
     return result;
   });
   handle('midgard:appearance-get',()=>expansion.getSetting('ui-theme')==='dark'?'dark':'light');
+  handle('midgard:discord-get',()=>discordPreferences.settings);
+  handle('midgard:discord-set',patch=>discordPreferences.update(patch as DiscordSettingsPatch,changed=>discordDelivery.settingsChanged(changed)));
+  handle('midgard:discord-test',()=>discordDelivery.test(uiLanguage.text('Midgard Live test bildirimi. Discord bağlantısı çalışıyor.')));
   handle('midgard:language-get',()=>uiLanguage.value);
   handle('midgard:language-set',value=>uiLanguage.set(value));
   handle('midgard:appearance-set',theme=>{if(theme!=='light'&&theme!=='dark')throw new Error('Geçersiz görünüm teması.');expansion.setSetting('ui-theme',theme);});
@@ -441,7 +460,7 @@ function registerIpc():void{
     if(typeof id!=='string'||id.length>100||!['pause','resume','stop','remove'].includes(String(action)))throw new Error('Geçersiz akış işlemi.');
     const stream=live.snapshot().streams.find(stream=>stream.id===id);if(!stream)throw new Error('Akış bulunamadı.');
     expansion.autoFarm.suspend(stream.sourcePath,action==='pause'?'paused':'stopped');
-    notifications.remove(id);monsterAlerts.remove(id);expansionAlerts.removeStream(id);if(action==='resume'||action==='remove')experience.remove(id);await live.control(id,action as 'pause'|'resume'|'stop'|'remove');
+    notifications.remove(id);discordEvents.remove(id);monsterAlerts.remove(id);expansionAlerts.removeStream(id);if(action==='resume'||action==='remove')experience.remove(id);await live.control(id,action as 'pause'|'resume'|'stop'|'remove');
     if(action==='remove')memory.assign(stream.sourcePath,null);
     await savePreferences();return publish();
   });
@@ -564,6 +583,8 @@ app.whenReady().then(async()=>{
   taskbarWindow.setOptions(readTaskbarOptions(expansion.getSetting('taskbar-options')));
   sceneDurations=readSceneDurations(expansion.getSetting('taskbar-scene-durations'));
   financeViewSettings=new FinanceViewSettings(expansion);
+  discordPreferences=new DiscordPreferences(expansion,safeStorage);
+  discordDelivery=new DiscordDelivery(discordPreferences);
   killViewSettings=new KillViewSettings(expansion);
   liveViewSettings=new LiveViewSettings(expansion);
   const snapshotDirectory=app.isPackaged?(process.env.PORTABLE_EXECUTABLE_DIR||path.dirname(process.execPath)):app.getAppPath();
@@ -596,5 +617,6 @@ app.on('window-all-closed',()=>app.quit());
 app.on('before-quit',event=>{
   if(!startupFinished){event.preventDefault();startupQuitRequested=true;showStartupProgress(startupMessage);return;}
   if(closed)return;event.preventDefault();if(shutdown)return;
+  discordDelivery?.close();
   shutdown=(async()=>{if(publishTimer)clearTimeout(publishTimer);if(signalTimer)clearInterval(signalTimer);financeViewSettings?.flush();killViewSettings?.flush();liveViewSettings?.flush();await live?.close();await preferenceQueue;notifications?.clear();monsterAlerts?.clear();replayClock.clear();experience?.clear();expansionAlerts?.clear();expansion?.close();memory?.clear();await browserSession?.clearCache();await browserSession?.clearStorageData();closed=true;app.quit();})().catch(()=>app.exit(1));
 });

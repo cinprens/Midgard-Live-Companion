@@ -37,7 +37,9 @@ export interface LiveTelemetry {
 export interface ReplayEvent {
   id: string;
   timestamp: number;
-  eventType: 'spawn' | 'damage' | 'death' | 'exp' | 'drop' | 'unknown' | 'map' | 'item-ground' | 'item-obtained' | 'item-disappear' | 'player-death' | 'status' | 'exp-gain' | 'exp-loss' | 'level-up' | 'inventory-ack' | 'inventory-snapshot' | 'inventory-removal' | 'server-time';
+  /** One-based position in the timed packet stream, independent of replay section offsets. */
+  timedPacketOrder?: number;
+  eventType: 'spawn' | 'damage' | 'death' | 'exp' | 'drop' | 'unknown' | 'map' | 'item-ground' | 'item-obtained' | 'item-disappear' | 'player-death' | 'disconnect' | 'status' | 'exp-gain' | 'exp-loss' | 'level-up' | 'inventory-ack' | 'inventory-snapshot' | 'inventory-removal' | 'server-time';
   statusKey?: StatusKey;
   /** Nonnegative part of a change between two observed personal wallet balances. */
   walletIncrease?: number;

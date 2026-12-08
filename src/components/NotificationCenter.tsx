@@ -4,6 +4,7 @@ import type {AlertKind, AlertPreferences, AlertPreferencesPatch} from '../domain
 import {itemAlertKind, selectedItemIds, targetPatch, type AlertTarget, type AlertTargetNames} from '../domain/alert-targets';
 import type {AppState} from '../shared/types';
 import AlertQuickAdd from './AlertQuickAdd';
+import DiscordSettingsPanel from './DiscordSettingsPanel';
 import RareDropSoundSettings, {type RareSoundAction} from './RareDropSoundSettings';
 import type {RareSoundCategory, RareSoundTarget} from '../shared/rare-drop-sounds';
 import SceneDurationField, {type SaveSceneDuration} from './SceneDurationField';
@@ -178,6 +179,7 @@ export default function NotificationCenter({state, characters, prefs, busy, audi
       </button>
       <div id="character-alert-options" hidden={!characterOpen}>{characterOpen && children(rareCategories)}</div>
     </section>
+    <DiscordSettingsPanel/>
     <UsageGuide/>
   </div>;
 }

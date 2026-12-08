@@ -124,6 +124,7 @@ class CompactFarmView{
 }
 interface RecentReceipt{id:string;itemId:number;amount:number;day:string;name:string|null;timestamp:number;streamId:string;packetOrder:number;}
 export interface RarePickup {id:string;itemId:number;itemName:string;quantity:number;category:RareDropCategory}
+export type ObservedPickup = RarePickup | (Omit<RarePickup,'category'> & {category:'selected-item'});
 interface StreamLoot {characterKey:string;recording:string;source:string;receipts:RecentReceipt[];settled:RecentReceipt[];}
 const RECENT_PICKUP_COUNT=3;
 const newestFirst=(a:RecentReceipt,b:RecentReceipt)=>b.timestamp-a.timestamp || b.packetOrder-a.packetOrder;
@@ -155,8 +156,8 @@ export class CompactAutoFarmStore extends CompactFarmView{
     if(!input||typeof input!=='object'||Object.keys(input).some(key=>!['itemId','unitPrice'].includes(key))||!Number.isSafeInteger(input.itemId)||input.itemId<1||input.itemId>0xffffffff||input.unitPrice!==null&&(!Number.isFinite(input.unitPrice)||input.unitPrice<0||input.unitPrice>1e12))throw new Error('Geçerli eşya kimliği ve sıfır veya pozitif fiyat gerekli.');
     this.transaction(()=>{this.db.prepare('INSERT INTO autofarm_prices VALUES(?,?,?) ON CONFLICT(item_id) DO UPDATE SET unit_price=excluded.unit_price,updated_at=excluded.updated_at').run(input.itemId,input.unitPrice,new Date().toISOString());this.changed();});
   }
-  observe(parsed:ParsedReplay,observation:AutoFarmObservation,character:CharacterIdentity,categoryFor?:(id:number)=>RareDropCategory|undefined):RarePickup[]{
-    const pickups=new Map<string,RarePickup>();
+  observe(parsed:ParsedReplay,observation:AutoFarmObservation,character:CharacterIdentity,categoryFor?:(id:number)=>RareDropCategory|undefined,selectedItems?:ReadonlySet<number>):ObservedPickup[]{
+    const pickups=new Map<string,ObservedPickup>();
     let catalog:ReturnType<CompactAutoFarmStore['catalogLookup']>|undefined;
     if(observation.recordingReset)this.lastByStream.delete(observation.streamId);
     if(['invalid','unsupported'].includes(parsed.status))return [];
@@ -225,7 +226,8 @@ export class CompactAutoFarmStore extends CompactFarmView{
         entry.recent.set(id,receipt);entry.seen.set(id,event.timestamp);
         if(day)changedDays.add(day);
         alerts.push({characterKey:character.key,id,itemId,quantity:amount,...(category?{rareCategory:category}:{})});
-        if(category)pickups.set(id,{id,itemId,itemName:String(imported?.name??name??referenceGameNames.items.get(itemId)??`Eşya #${itemId}`),quantity:amount,category});
+        const pickupKind=category??(selectedItems?.has(itemId)?'selected-item':undefined);
+        if(pickupKind)pickups.set(id,{id,itemId,itemName:String(imported?.name??name??referenceGameNames.items.get(itemId)??`Eşya #${itemId}`),quantity:amount,category:pickupKind});
         affectedStreams.add(receipt.streamId);
       }
       for(const [day,amount] of zenyByDay){

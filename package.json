@@ -14,6 +14,7 @@
     "start": "electron .",
     "catalog:local": "node scripts/export-local-game-names.mjs",
     "test": "vitest run",
+    "test:discord:desktop": "node scripts/discord-ui-qa.mjs",
     "test:desktop": "node scripts/auto-farm-ui-qa.mjs",
     "test:notifications:desktop": "node scripts/notification-center-ui-qa.mjs",
     "test:rare-drop:desktop": "node scripts/rare-drop-desktop-qa.mjs",

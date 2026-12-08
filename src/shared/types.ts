@@ -179,6 +179,9 @@ export interface TaskbarOptions {
   orientation: 'horizontal' | 'vertical';
 }
 export interface DesktopAPI {
+  getDiscordSettings(): Promise<import('./discord').DiscordSettings>;
+  setDiscordSettings(patch: import('./discord').DiscordSettingsPatch): Promise<import('./discord').DiscordSettings>;
+  testDiscordNotification(): Promise<void>;
   closeStartup(): void;
   onRareDrop(callback: (event: import('./rare-drop').RareDropEvent) => void): () => void;
   compareReplayExperience?(mode: 'tracked' | 'choose'): Promise<import('../domain/replay-experience-comparison').ReplayComparisonResult | null>;

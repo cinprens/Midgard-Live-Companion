@@ -35,6 +35,20 @@ function fixture(packets:{time:number;data:Uint8Array}[]=[],initial?:Uint8Array,
 const push=(parser:IncrementalReplayParser,data:Uint8Array,closed=false)=>parser.push(data.buffer.slice(data.byteOffset,data.byteOffset+data.byteLength) as ArrayBuffer,{closed});
 
 describe('incremental v5 packet bridge',()=>{
+  it('identifies only timed, explicit disconnects and preserves alert packet positions in both readers',()=>{
+    const dc=(reason:number,n=3)=>{const p=packet(0x0081,n);p[2]=reason;return p;};
+    const city=map();city.fill(0,2);city.set(text('prontera'),2);
+    const file=fixture([dc(4),dc(15,4),death(42),status(11,41),status(55,21),city,dc(15)]
+      .map((data,i)=>({data,time:i+1})),dc(1));
+    const full=parseReplay(file.full.buffer,'disconnect.rrf');
+    const parser=new IncrementalReplayParser(file.bootstrap,'disconnect.rrf');
+    const a=push(parser,file.frames.subarray(0,17)),b=push(parser,file.frames.subarray(17),true);
+    for(const events of [full.events,[...a.events,...b.events]]){
+      expect(events.filter(e=>e.timedPacketOrder!==undefined).map(e=>[e.eventType,e.timedPacketOrder]))
+        .toEqual([['player-death',3],['level-up',4],['level-up',5],['map',6],['disconnect',7]]);
+      expect(events.filter(e=>e.eventType==='disconnect')).toHaveLength(1);
+    }
+  });
   it('publishes only timed EXP readings at the latest level without changing prior snapshots',()=>{
     const packets = [[1,850], [22,900], [2,460], [11,41], [22,1200], [55,1], [2,5], [23,300], [1,0]];
     const file = fixture(packets.map(([key,value],index) => ({time:index+1,data:status(key,value)})),status(1,700));
