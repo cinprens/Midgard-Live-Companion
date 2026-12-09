@@ -92,8 +92,24 @@ describe('compact kill migration',()=>{
 });
 
 describe('compact live own-damage totals',()=>{
+ it('projects archived IDs through the current catalog without rewriting stored names or counts',()=>{
+  const {db,store,daily}=fixture(),date='2026-11-06';
+  const insert=db.prepare('INSERT INTO compact_kill_totals(character_key,date,monster_id,count,monster_name) VALUES(?,?,?,?,?)');
+  db.prepare('INSERT INTO compact_kill_characters VALUES(?,?,?)').run(who().key,'Compact','stopped');
+  insert.run(who().key,date,1002,7,'Ã§Ã¶');
+  insert.run(who().key,date,4294967295,2,'�');
+  const saved=()=>db.prepare('SELECT * FROM compact_kill_totals ORDER BY monster_id').all();
+  const before=saved(),names=new Map([[1002,'Poring']]);
+  store.setLocalMonsterNames(names);
+  daily.setLocalMonsterNames(names);
+  const snapshot=store.snapshot();
+  for(const monsters of [snapshot.monsters,snapshot.characters[0].monsters,daily.read({date,characterKey:who().key}).monsters]){
+   expect(monsters.map(row=>[row.monsterId,row.monsterName,row.totals.observedDeaths])).toEqual([[1002,'Poring',7],[4294967295,'Canavar #4294967295',2]]);
+  }
+  expect(saved()).toEqual(before);
+ });
  it('baselines old history and counts only new own-damage deaths',()=>{
-  const f=fixture();f.store.setLocalMonsterNames(new Map([[1176,'Vitata']]));f.store.observe(replay(1000,[death(1000)]),meta(),who());expect(count(f)).toBe(0);
+  const f=fixture(),names=new Map([[1176,'Vitata']]);f.store.setLocalMonsterNames(names);f.daily.setLocalMonsterNames(names);f.store.observe(replay(1000,[death(1000)]),meta(),who());expect(count(f)).toBe(0);
   const own=death(2000),other=death(2100),unknown=death(2200);other.rawData!.attackers=[2];(other.rawData!.killProof as Record<string,unknown>).ownership='observed-other-attacker-estimate';unknown.rawData!.attackers=[];(unknown.rawData!.killProof as Record<string,unknown>).ownership='unknown';
   f.store.observe(replay(3000,[own,other,unknown]),meta(),who());f.store.observe(replay(3000,[own,other,unknown]),meta(),who());
   expect(f.store.snapshot().totals).toMatchObject({observedDeaths:1,unknownDeaths:1,confirmedPersonalKills:0,durationMs:2000});expect(number(f.db,'SELECT COUNT(*) n FROM compact_kill_totals')).toBe(1);expect(f.daily.read({date:'2026-11-06'}).monsters[0].monsterName).toBe('Vitata');

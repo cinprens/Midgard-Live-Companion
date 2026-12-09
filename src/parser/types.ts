@@ -1,9 +1,15 @@
 export type Confidence = 'certain' | 'estimated' | 'unknown';
 export type Attribution = 'personal' | 'party' | 'other' | 'unknown';
-export type StatusKey = 'hp' | 'maxHp' | 'weight' | 'maxWeight' | 'zenyBalance' | 'baseLevel' | 'jobLevel' | 'baseExp' | 'jobExp' | 'nextBaseExp' | 'nextJobExp';
+export type StatusKey = 'hp' | 'maxHp' | 'sp' | 'maxSp' | 'weight' | 'maxWeight' | 'zenyBalance' | 'baseLevel' | 'jobLevel' | 'baseExp' | 'jobExp' | 'nextBaseExp' | 'nextJobExp';
+export interface ReplayLevelRun {
+  fromRecordingStart: boolean;
+  transitions: {level:number; atMs:number; previousRequired?:number; recordedAwards:number|null}[];
+}
 export interface LiveTelemetry {
   hp: number | null;
   maxHp: number | null;
+  sp?: number | null;
+  maxSp?: number | null;
   weight: number | null;
   maxWeight: number | null;
   weightPercent: number | null;
@@ -19,6 +25,9 @@ export interface LiveTelemetry {
   recordingStartExp?: Partial<Record<'base' | 'job', { level: number; amount: number; required: number }>>;
   /** Self balances and requirements observed in the timed stream for the last observed level. */
   timedExp?: Partial<Record<'base' | 'job', { balance?: number; required?: number; reset?: boolean }>>;
+  levelRuns?: Partial<Record<'base' | 'job', ReplayLevelRun>>;
+  /** Last decoded packet time, independent of the file header duration and the wall clock. */
+  levelClockMs?: number;
   /** Recording-start class, not inferred from the job level or character name. */
   jobClassId?: number | null;
   /** Only ordinary novice/first/second classes have a compatible table mapping. */
@@ -98,6 +107,7 @@ export interface AnalysisSummary {
   timeline: { minute: number; deaths: number; damage: number }[];
   itemObservations?: ItemObservationSummary;
   liveTelemetry?: LiveTelemetry;
+  inventory?: readonly Readonly<import('./inventory').InventorySlot>[];
   inventoryFlow?: {
     baselineKnown: boolean;
     incomingCount: number;

@@ -35,6 +35,30 @@ afterEach(async()=>{await Promise.all(bridges.splice(0).map(bridge=>bridge.close
 afterAll(async()=>{for(const dir of directories){const absolute=path.resolve(dir);if(!absolute.startsWith(qa+path.sep))throw Error('Test cleanup outside .qa refused.');await rm(absolute,{recursive:true,force:true});}});
 
 describe('bounded incremental Replay file session',()=>{
+ it('resumes at the first unused frame when the writer fills padding in place',async()=>{
+  const base=replay(10,true),padding=new Uint8Array(2100);
+  const file=await source(concat([base,padding])),first=batches();
+  const session=new ReplayFileSession({batchBytes:1024});
+  const initial=await session.run(request(file),signal(),first.handle);
+  expect(initial.readPosition).toBe(base.length);
+  expect(initial.checkpoint!.regions.at(-1)?.end).toBe(base.length);
+  expect(first.list.at(-1)?.parsed.packetCount).toBe(10);
+  const appended=frame(11);
+  await writeFile(file,concat([base,appended,padding.subarray(appended.length)]));
+  const next=batches();
+  // Exercise persisted cursors too, as the third character may need a new reader.
+  const restored=new ReplayFileSession({batchBytes:1024});
+  const end=await restored.run({...request(file),checkpoint:initial.checkpoint},signal(),next.handle);
+  expect(end.readPosition).toBe(base.length+appended.length);
+  expect(next.list.flatMap(batch=>batch.parsed.events.map(event=>event.amount))).toEqual([11]);
+  expect(next.list.every(batch=>!batch.meta.initial)).toBe(true);
+  const again=batches();await restored.run(request(file),signal(),again.handle);
+  expect(again.list).toEqual([]);
+ });
+ it('rejects a zero header followed by nonzero data beyond the read buffer',async()=>{
+  const file=await source(concat([replay(5,true),new Uint8Array(2500),frame(6)]));
+  await expect(new ReplayFileSession({batchBytes:1024}).run(request(file),signal(),batches().handle)).rejects.toThrow(/paket uzunluğu/);
+ });
  it('keeps all initial catch-up batches silent and processes only the appended frame',async()=>{
   const bytes=replay(100,true),file=await source(bytes),session=new ReplayFileSession({batchBytes:1024}),first=batches();
   const start=await session.run(request(file),signal(),first.handle);
@@ -80,10 +104,30 @@ describe('persistent Replay worker bridge',()=>{
   const ready=new Promise<void>(resolve=>{entered=resolve;}),gate=new Promise<void>(resolve=>{release=resolve;});let count=0;
   const running=value.run(request(file),abort.signal,async()=>{count++;entered();await gate;});let completed=false;const observed=running.then(()=>{completed=true;return null;},error=>{completed=true;return error as Error;});await ready;await delay(20);expect(count).toBe(1);abort.abort();await delay(20);expect(completed).toBe(false);release();expect((await observed)?.message).toContain('durduruldu');await value.close();expect(value.residentSessions).toBe(0);
  });
- it('evicts an idle parser when residency is full and rebuilds silently on return',async()=>{
+ it('evicts an idle parser without publishing its historical weights again',async()=>{
   const a=await source(replay(10,true)),b=await source(replay(12,true)),value=bridge(1);
   await value.run(request(a,'a'),signal(),async()=>{});expect(value.residentSessions).toBe(1);await value.run(request(b,'b'),signal(),async()=>{});expect(value.residentSessions).toBe(1);
-  const next=batches();await value.run(request(a,'a'),signal(),next.handle);expect(next.list.every(v=>v.meta.initial&&!v.meta.recordingReset)).toBe(true);expect(next.list.at(-1)!.parsed.packetCount).toBe(10);
+  const next=batches();await value.run(request(a,'a'),signal(),next.handle);expect(next.list).toHaveLength(0);
+ });
+ it('finishes a split live packet after eviction and rebaselines a rewritten prefix',async()=>{
+  const a=await source(replay(150,true)),b=await source(replay(5,true)),value=bridge(1);
+  const discard=async()=>{};
+  await value.run(request(a,'a'),signal(),discard);
+  const partial=frame(151);
+  await appendFile(a,partial.subarray(0,8));await value.run(request(a,'a'),signal(),discard);
+  await value.run(request(b,'b'),signal(),discard);
+  await appendFile(a,partial.subarray(8));
+  const next=batches();await value.run(request(a,'a'),signal(),next.handle);
+  expect(next.list.every(batch=>!batch.meta.initial)).toBe(true);
+  expect(next.list.flatMap(batch=>batch.parsed.events).map(event=>event.amount)).toEqual([151]);
+  await value.run(request(b,'b'),signal(),discard);
+  const replacement=replay(152,true);
+  replacement[replacement.length-152*18+14]^=1;
+  await writeFile(a,replacement);
+  const changed=batches();await value.run(request(a,'a'),signal(),changed.handle);
+  expect(changed.list.length).toBeGreaterThan(1);
+  expect(changed.list.every(batch=>batch.meta.initial)).toBe(true);
+  expect(changed.list.at(-1)!.parsed.packetCount).toBe(152);
  });
  it('keeps three sources independent and reads the changed source without replaying its history',async()=>{
   const files=await Promise.all([source(replay(20,true)),source(replay(30,true)),source(replay(40,true))]),value=bridge(3);

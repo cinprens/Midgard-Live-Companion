@@ -4,7 +4,7 @@ MIDGARD REPLAY bundles the following open-source runtime dependencies. These not
 
 ## Ragnarok Zero names and identifiers
 
-`src/data/public-game-names.json` contains a selection of card, costume and monster identifiers and names from RagnaDex. RagnaDex credits the Ragnarok game client, rAthena (GPL-3.0) and community contributors. Ragnarok Online is a work of Gravity Co., Ltd. The application’s MIT license covers its own code. The upstream terms apply to the catalog data. See the [RagnaDex API terms](https://ragnadex.com/en/api/), [item data](https://ragnadex.com/api/items.json), [monster data](https://ragnadex.com/api/monsters.json) and [rAthena license](https://github.com/rathena/rathena/blob/master/LICENSE).
+`src/data/public-game-names.json` contains item and monster identifiers and names, including card and costume categories from RagnaDex. RagnaDex credits the Ragnarok game client, rAthena (GPL-3.0) and community contributors. Ragnarok Online is a work of Gravity Co., Ltd. The application’s MIT license covers its own code. The upstream terms apply to the catalog data. See the [RagnaDex API terms](https://ragnadex.com/en/api/), [item data](https://ragnadex.com/api/items.json), [monster data](https://ragnadex.com/api/monsters.json) and [rAthena license](https://github.com/rathena/rathena/blob/master/LICENSE).
 
 ## Notification audio
 

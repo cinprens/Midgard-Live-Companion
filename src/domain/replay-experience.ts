@@ -2,7 +2,7 @@ import type { LiveTelemetry } from '../parser/types';
 import type { LiveStreamState } from '../shared/types';
 import { groupLiveSources, isLiveSourceActive, selectedLiveSource } from './live-workspace';
 import { replayBalanceDifference, type ReplayExperienceInterval, type ReplayExperiencePoint } from './replay-experience-comparison';
-import {skadiNextLevelRequirement, usesRebalancedExp} from './skadi-level-cap';
+import {replayTrackAtCap, skadiNextLevelRequirement, usesRebalancedExp} from './skadi-level-cap';
 
 type Track = 'base' | 'job';
 type Start = {level:number; amount:number; required:number};
@@ -14,6 +14,7 @@ export interface ReplayExpTrack {
   currentBalance: number | null;
   observedGain: number | null;
   balanceChange: number | null;
+  timing: ReturnType<typeof levelTiming>;
   progress: {level:number; balance:number; required:number; remaining:number; percent:number; source:'last-balance'|'recording-start'; requirementSource:'replay'|'official'} | null;
 }
 export interface ReplayExpCharacter {
@@ -34,6 +35,45 @@ const positive = (value: number | null | undefined) => count(value) || null;
 const validStart = (value: Start | undefined): value is Start => !!value && positive(value.level) !== null &&
   positive(value.required) !== null && count(value.amount) !== null && value.amount < value.required;
 
+function levelTiming(kind:Track, startedAt:string|null, telemetry?:LiveTelemetry) {
+  const run = telemetry?.levelRuns?.[kind];
+  const last = run?.transitions.at(-1);
+  if (!run || !last || last.level !== telemetry?.[kind === 'base' ? 'baseLevel' : 'jobLevel']) return null;
+  const previous = run.transitions.at(-2);
+  const start = run.fromRecordingStart ? telemetry.recordingStartExp?.[kind] : undefined;
+  const fresh = telemetry.timedExp?.[kind];
+  const classId = kind === 'job' && fresh?.reset ? null : telemetry.jobClassId;
+  const guide = (level:number) => skadiNextLevelRequirement(kind, level, classId);
+  const opening = telemetry.recordingStartExp?.[kind];
+  const useGuide = usesRebalancedExp(startedAt) && (!opening || opening.required === guide(opening.level));
+  const threshold = (level:number, reported?:number) => {
+    if (start?.level === level) return reported === undefined || reported === start.required ? start.required : null;
+    return reported === undefined ? (useGuide ? guide(level) : null) : positive(reported);
+  };
+  const since = previous?.atMs ?? (start ? 0 : null);
+  const durationMs = since !== null ? last.atMs - since : null;
+  const cost = threshold(last.level - 1, last.previousRequired);
+  const intervalExp = cost !== null && since !== null ? cost - (previous ? 0 : start!.amount) : null;
+  const perHour = durationMs !== null && durationMs > 0 && intervalExp !== null && intervalExp > 0
+    ? intervalExp * (3_600_000 / durationMs) : null;
+  // Crossing a threshold establishes a floor. The reward may have carried EXP into the new level.
+  let floor: number | null = start ? -start.amount : null;
+  for (const step of run.transitions) {
+    const needed = threshold(step.level - 1, step.previousRequired);
+    if (floor === null || needed === null || !Number.isSafeInteger(floor + needed)) { floor = null; break; }
+    floor += needed;
+  }
+  const elapsed = telemetry.levelClockMs == null ? null : telemetry.levelClockMs - last.atMs;
+  const next = threshold(last.level, fresh?.required);
+  const projected = elapsed !== null && elapsed > 0 && perHour !== null && next !== null && fresh?.balance === undefined &&
+    !replayTrackAtCap(kind,last.level,startedAt,classId) ? elapsed / 3_600_000 * perHour / next * 100 : null;
+  const awardDelta = (after:number|null, before:number|null) => after !== null && after > (before ?? 0) ? after - (before ?? 0) : null;
+  const awardsBetween = since === null ? null : awardDelta(last.recordedAwards, previous?.recordedAwards ?? null);
+  const awardsSince = awardDelta(kind === 'base' ? telemetry.baseExpGained : telemetry.jobExpGained, last.recordedAwards);
+  return {level:last.level, atMs:last.atMs, durationMs, partial:!previous, floor, perHour, awardsBetween, awardsSince,
+    projectedPercent:projected !== null && projected < 100 ? projected : null, awaitingLevel:projected !== null && projected >= 100};
+}
+
 function readTrack(kind: Track, startedAt:string|null, telemetry?: LiveTelemetry, point?: ReplayExperiencePoint): ReplayExpTrack {
   const opening = telemetry?.recordingStartExp?.[kind] ?? point?.exp[kind];
   const start = validStart(opening) ? opening : null;
@@ -50,14 +90,17 @@ function readTrack(kind: Track, startedAt:string|null, telemetry?: LiveTelemetry
   const required = useGuide ? skadiNextLevelRequirement(kind,level,jobClass) : reported;
   const current = level !== null && balance !== null && required !== null && balance < required
     ? {level, amount:balance, required} : null;
-  const measured = current ?? start;
+  const timing = levelTiming(kind, startedAt, telemetry);
+  const measured = current ?? (timing ? null : start);
+  const floor = timing?.floor;
+  const netFromLevels = floor != null && balance !== null && Number.isSafeInteger(floor + balance) ? floor + balance : null;
   // Older summaries lack level provenance. Keep their last reading visible without deriving a net or progress from it.
   const lastBalance = telemetry?.[kind === 'base' ? 'currentBaseExp' : 'currentJobExp'];
   return {
     level, startingLevel, startingBalance:start?.amount ?? null,
     currentBalance:telemetry?.timedExp === undefined ? count(lastBalance) : balance,
     observedGain:count(telemetry?.[kind === 'base' ? 'baseExpGained' : 'jobExpGained']),
-    balanceChange:current && start && !fresh?.reset ? replayBalanceDifference(start,current) : null,
+    timing, balanceChange:current && start && !fresh?.reset ? replayBalanceDifference(start,current) ?? netFromLevels : null,
     progress:measured && {
       level:measured.level, balance:measured.amount, required:measured.required, remaining:measured.required - measured.amount,
       percent:measured.amount / measured.required * 100, source:current ? 'last-balance' : 'recording-start',

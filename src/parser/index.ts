@@ -168,6 +168,7 @@ export function parseReplay(buffer: ArrayBuffer, filename: string): ParsedReplay
             break;
           }
           const size = packetView.getUint16(pointer + 8, true);
+          if (declared === 0 && size === 0 && body.subarray(pointer).every(byte => byte === 0)) break;
           const time = packetView.getInt32(pointer + 4, true);
           if (time < 0 || time > MAX_DURATION_MS) {
             diagnostic('warning', 'INVALID_TIMESTAMP', 'Geçersiz paket zamanı; paket atlandı.', start + pointer);
@@ -422,9 +423,11 @@ export function parseReplay(buffer: ArrayBuffer, filename: string): ParsedReplay
     }
     inventory.finalize(lastTime,closedPacketStream&&!result.diagnostics.some(item=>item.code.startsWith('TRUNCATED_')));
     result.summary = analyzeEvents(result.events, { ...metadata, durationMs: Math.max(lastTime, storedDuration) });
+    result.summary.inventory=inventory.currentItems();
     result.summary.inventoryFlow=inventory.summary(result.events);
     result.summary.itemObservations=summarizeItemObservations(result.events);
     result.summary.liveTelemetry = summarizeLiveTelemetry(result.events, { ...telemetrySeed, currentMap: metadata.mapName ?? null }, true);
+    if (result.summary.liveTelemetry.levelRuns) result.summary.liveTelemetry.levelClockMs = lastTime;
     if(result.summary.itemObservations.groundCount||result.summary.itemObservations.obtainedCount)diagnostic('info','ITEM_OBSERVATION_ONLY','Yerde görülen veya envantere eklenen eşyalar gözlemdir; yaratık kökeni ve kişisel drop aidiyeti doğrulanmadı.');
     result.unknownPackets = [...unknown.entries()].map(([packetId, count]) => ({ packetId, count }));
     result.status = result.unknownPackets.length > 0 || result.diagnostics.some(d => d.code !== 'SKADI_UNVERIFIED' && d.severity === 'warning') ? 'partial' : 'supported';

@@ -1,0 +1,23 @@
+.solo-exp-workspace { --se-paper:#fbf9f1;--se-ink:#263b2a;display:flex;flex-direction:column;gap:18px;min-width:0;color:var(--se-ink) }
+[data-theme='dark'] .solo-exp-workspace { --se-paper:#171e16;--se-ink:#f0e8d3 }
+.solo-exp-workspace * { box-sizing:border-box }
+.solo-exp-workspace :is(h1,h2,h3,p) { margin:0 }
+.solo-exp-workspace button { cursor:pointer }
+.solo-exp-workspace button:disabled { cursor:default;opacity:.45 }
+.solo-exp-workspace :is(button,input,select):focus-visible { outline:2px solid var(--a-teal);outline-offset:3px }
+.solo-exp-heading { display:flex;align-items:center;gap:9px;min-height:74px;position:relative;overflow:hidden;padding:8px 0 }
+.solo-exp-heading>img { position:absolute;right:0;top:0;width:65%;height:100%;object-fit:cover;opacity:.13;mask-image:linear-gradient(90deg,transparent,#000) }
+.solo-exp-heading>div { position:relative;flex:1 }
+.solo-exp-heading h1 { font:600 34px Georgia,serif }
+.solo-exp-heading p { font-size:12px;color:var(--a-muted);margin-top:6px }
+.solo-exp-info-button { position:relative;display:grid;place-items:center;padding:5px;border:0;background:none;color:var(--a-muted) }
+.solo-exp-information { padding:15px 18px;border:1px solid var(--a-border);border-radius:8px;background:var(--se-paper);display:grid;gap:8px }
+.solo-exp-information p { font-size:11px;line-height:1.65;color:var(--a-muted) }
+.solo-exp-information p:first-child { color:var(--se-ink) }
+@media (max-width:620px) {
+  .solo-exp-workspace { gap: 13px; }
+  .solo-exp-heading { flex-wrap: wrap; min-height: 85px; }
+  .solo-exp-heading h1 { font-size: 28px; }
+  .solo-exp-heading p { font-size: 11px; }
+}
+.solo-exp-workspace .solo-exp-heading h1 { color: var(--se-ink); }

@@ -34,7 +34,7 @@ describe('Taskbar rare drop scenes', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('leaves the normal window alone and never revives old scenes when switching back', () => {
+  it('keeps non-scene pages quiet visually and never revives old scenes on return', () => {
     vi.useFakeTimers();
     const show = vi.fn(), play = vi.fn();
     const queue = new TaskbarDropQueue(show);
@@ -50,6 +50,28 @@ describe('Taskbar rare drop scenes', () => {
     expect(show).toHaveBeenLastCalledWith(null);
     expect(play).toHaveBeenCalledTimes(2);
     queue.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('continues a presented scene across surfaces and dismisses only the current drop', () => {
+    vi.useFakeTimers();
+    const show = vi.fn(), play = vi.fn(), queue = new TaskbarDropQueue(show);
+    const first = drop('Bir', 'card'), second = drop('İki', 'costume');
+    queue.setActive(true);
+    queue.enqueue(first, () => play(first.id), 3);
+    queue.enqueue(second, () => play(second.id), 5);
+    queue.presented(first);
+    vi.advanceTimersByTime(2000);
+    queue.setActive(true);
+    queue.presented(first);
+    vi.advanceTimersByTime(1000);
+    expect(show).toHaveBeenLastCalledWith(second);
+    queue.presented(second);
+    queue.dismiss(first);
+    expect(show).toHaveBeenLastCalledWith(second);
+    queue.dismiss(second);
+    expect(show).toHaveBeenLastCalledWith(null);
+    expect(play.mock.calls.flat()).toEqual([first.id, second.id]);
     expect(vi.getTimerCount()).toBe(0);
   });
 

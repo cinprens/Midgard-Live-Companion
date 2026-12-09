@@ -1,5 +1,6 @@
+import {BagNotificationFixture,BagReceiptFixture} from './bag-notification-fixture';
 import { describe, expect, it } from 'vitest';
-import { NotificationEngine, createDefaultAlertPreferences, validateAlertPreferences } from '../src/domain/notifications';
+import { createDefaultAlertPreferences, validateAlertPreferences } from '../src/domain/notifications';
 import { defaultCharacterAlerts, ExpansionAlertManager } from '../src/domain/expansion-alerts';
 import { targetPatch } from '../src/domain/alert-targets';
 import type { AlertPreferences, NotificationEvent, NotificationSnapshot } from '../src/domain/notifications';
@@ -8,35 +9,36 @@ import type {ReplayEvent} from '../src/parser/types';
 
 const verifiedRaw = (timestamp:number,owner=42) => ({result:0,inventoryAction:'incoming',parserProof:'source-defined-add-delta',quantitySemantics:'added-delta',inventoryBaseline:false,inventorySource:'unknown',inventoryWeightProof:{kind:'own-weight-increase',ownerActorId:owner,before:60000,after:60010,receiptTimestamp:timestamp,weightTimestamp:timestamp+500,confirmedAt:timestamp+500,scope:'receipt-batch'}});
 const status = (timestamp: number, statusKey: string, amount: number): NotificationEvent => ({id:`status-${timestamp}-${statusKey}`,eventType:'status',timestamp,statusKey,amount});
-const card = (timestamp: number, amount=1,itemId=4317): NotificationEvent => ({id:`card-${timestamp}`,eventType:'item-obtained',timestamp,itemId,amount,actorId:42,packetId:'0x0a37',confidence:'certain',rawData:verifiedRaw(timestamp)});
+const card = (timestamp: number, amount=1,itemId=4317): NotificationEvent => ({id:`card-${timestamp}`,eventType:'item-obtained',timestamp,itemId,amount,actorId:42,packetId:'0x0a37',confidence:'certain',rawData:{...verifiedRaw(timestamp),slot:5,beforeAmount:5,bagAmountAfter:5+amount}});
 const death = (timestamp: number,targetId=42): NotificationEvent => ({id:`death-${timestamp}`,eventType:'player-death',timestamp,targetId,actorId:targetId});
 const map = (timestamp: number,mapId: string): NotificationEvent => ({id:`map-${timestamp}`,eventType:'map',timestamp,mapId});
 const snapshot = (events: readonly NotificationEvent[],patch:Partial<NotificationSnapshot>={}):NotificationSnapshot => ({streamId:'source-a',character:'Işık Çığ',recordingId:'2026-11-01T12:00:00|42',playerId:42,mapName:'field',events,...patch});
 const preferences = (patch:Partial<AlertPreferences>={}) => validateAlertPreferences({...createDefaultAlertPreferences(),selectedCardIds:[4317],cityMaps:['prontera'],...patch});
-const engine = (patch:Partial<AlertPreferences>={}) => new NotificationEngine(preferences(patch),{clock:()=>Date.parse('2026-11-01T12:00:00Z')});
+const engine = (patch:Partial<AlertPreferences>={}) => new BagNotificationFixture(preferences(patch),{clock:()=>Date.parse('2026-11-01T12:00:00Z')});
 
 describe('shared loot targets on existing character profiles', () => {
   it('routes proven cards and costumes away from general items even when explicitly targeted',()=>{
     const ids=[9001,9002,9003,9004];
     const current=engine({selectedCardIds:ids});
-    const options={characterKey:'hunter-42',isRareItem:(id:number)=>id===9003,nameForItem:(id:number)=>id===9004?'Ordinary material':undefined};
+    const options={characterKey:'hunter-42',isRareItem:(id:number)=>id===9003};
     current.observe(snapshot([],options));
     const events=ids.map((id,i)=>card(i*2000+1000,2,id));
     events[0].rawData!.itemType=6;
     Object.assign(events[1].rawData!,{itemType:4,equipLocation:0x400});
-    expect(current.observe(snapshot(events,options))).toEqual([expect.objectContaining({type:'card',itemId:9004,characterKey:'hunter-42',subject:'Ordinary material',amount:2})]);
+    expect(current.observe(snapshot(events,options))).toEqual([expect.objectContaining({type:'card',itemId:9004,characterKey:'hunter-42',subject:'Lunatic Egg',amount:2})]);
     expect(current.observe(snapshot(events,options))).toEqual([]);
   });
   const saved = {...defaultCharacterAlerts(), legacy: {selectedCardIds: [4317], enabled: {card: true, 'glass-bead': false}, volume: 80}};
   const target = {type: 'item', id: 972} as const;
 
   it('applies a quick-add to three running characters with older lists, then removes only the shared target', () => {
+    const fixture=new BagReceiptFixture();
     const manager = new ExpansionAlertManager({one: saved, two: saved, three: saved});
     const base = preferences({selectedCardIds: []});
     const added = validateAlertPreferences(targetPatch(base, target, true), base);
     const removed = validateAlertPreferences(targetPatch(added, target, false), added);
     for (const key of ['one', 'two', 'three']) {
-      const observe = (events: NotificationEvent[], prefs: AlertPreferences) => manager.observeLegacy(key, snapshot(events, {streamId: key}), prefs);
+      const observe = (events: NotificationEvent[], prefs: AlertPreferences) => manager.observeLegacy(key, fixture.read(snapshot(events, {streamId:key,character:key})), prefs);
       const history = card(1000, 1, 972);
       expect(observe([history], base)).toEqual([]);
       expect(observe([history], added)).toEqual([]);
@@ -48,6 +50,7 @@ describe('shared loot targets on existing character profiles', () => {
   });
 
   it('emits one alert for overlapping lists and respects local switches, mute and fixed item kinds', () => {
+    const fixture=new BagReceiptFixture();
     const manager = new ExpansionAlertManager({
       enabled: saved,
       silent: {...saved, legacy: {...saved.legacy, muted: true}},
@@ -55,8 +58,8 @@ describe('shared loot targets on existing character profiles', () => {
     });
     const global = validateAlertPreferences({selectedCardIds: [4317, 746], enabled: {card: true, 'glass-bead': true}}, preferences());
     for (const key of ['enabled', 'silent', 'disabled']) {
-      manager.observeLegacy(key, snapshot([]), global);
-      const alerts = manager.observeLegacy(key, snapshot([card(1000), card(2000, 1, 746)]), global);
+      manager.observeLegacy(key,fixture.read(snapshot([],{streamId:key,character:key})),global);
+      const alerts = manager.observeLegacy(key,fixture.read(snapshot([card(1000),card(2000,1,746)],{streamId:key,character:key})),global);
       if (key === 'disabled') expect(alerts).toEqual([]);
       else expect(alerts).toEqual([4317,746].map(itemId=>expect.objectContaining({type:'card',itemId,amount:1,audio:{volume:80,muted:key==='silent'}})));
     }
@@ -64,13 +67,14 @@ describe('shared loot targets on existing character profiles', () => {
 });
 
 describe('notification baselines and duplicate prevention',()=>{
-  it('accepts distinct incremental packets at the same timestamp without replaying the previous packet',()=>{
+  it('counts two distinct incremental receipts in the same live batch and ignores its repeated tail',()=>{
     const value=engine();
-    value.observe(snapshot([card(1000)],{incremental:true,reset:true}));
-    const next={...card(1000),id:'packet-next'};
-    expect(value.observe(snapshot([next],{incremental:true}))).toHaveLength(1);
-    expect(value.observe(snapshot([next],{incremental:true}))).toEqual([]);
-    expect(value.observe(snapshot([{...next,id:'packet-third'}],{incremental:true}))).toHaveLength(1);
+    value.observe(snapshot([],{incremental:true,reset:true}));
+    const first=card(1000),second={...card(1000),id:'packet-next'};
+    const batch=snapshot([first,second],{incremental:true});
+    expect(value.observe(batch)[0]).toMatchObject({amount:2});
+    expect(value.observe(batch)).toEqual([]);
+    expect(value.observe(snapshot([card(1001)],{incremental:true}))).toHaveLength(1);
   });
   it('keeps every initial incremental history batch silent, then alerts on the live tail',()=>{
     const value=engine();
@@ -85,11 +89,11 @@ describe('notification baselines and duplicate prevention',()=>{
     expect(value.observe(snapshot(events.map((event,index)=>({...event,id:`renumbered-${100+index}`}))))).toEqual([]);
   });
   it('counts identical packet occurrences at one timestamp without depending on packet IDs',()=>{
-    const value=engine();value.observe(snapshot([card(1000)]));
-    const first=value.observe(snapshot([{...card(1000),id:'position-changed'},{...card(1000),id:'second'}]));
-    expect(first).toHaveLength(1);expect(first[0]).toMatchObject({type:'card',itemId:4317,amount:1});
-    const three=[card(1000),{...card(1000),id:'new-2'},{...card(1000),id:'new-3'}];
-    expect(value.observe(snapshot(three))[0]?.amount).toBe(1);expect(value.observe(snapshot(three))).toEqual([]);
+    const value=engine();value.observe(snapshot([]));
+    const batch=[card(1000),{...card(1000),id:'second'}];
+    expect(value.observe(snapshot(batch))[0]).toMatchObject({type:'card',itemId:4317,amount:2});
+    expect(value.observe(snapshot(batch.map(e=>({...e,id:'renumbered'}))))).toEqual([]);
+
   });
   it('does not replay notifications after a temporarily incomplete tail returns',()=>{
     const value=engine();value.observe(snapshot([card(100)]));
@@ -115,7 +119,8 @@ describe('notification baselines and duplicate prevention',()=>{
     expect(value.observe(snapshot([card(50),card(100)],{recordingId:'a-new-recording'}))).toEqual([]);
     expect(value.observe(snapshot([card(50),card(100),card(200)],{recordingId:'a-new-recording'}))).toHaveLength(1);
     expect(value.observe(snapshot([card(10)],{recordingId:'a-new-recording',reset:true}))).toEqual([]);
-    expect(value.observe(snapshot([card(10),card(20)],{recordingId:'a-new-recording'}))).toHaveLength(1);
+    expect(value.observe(snapshot([card(10),card(20)],{recordingId:'a-new-recording'}))).toEqual([]);
+    expect(value.observe(snapshot([card(201)],{recordingId:'a-new-recording'}))).toHaveLength(1);
   });
   it('keeps source baselines independent and releases state when removed',()=>{
     const value=engine();value.observe(snapshot([card(10)]));
@@ -124,7 +129,7 @@ describe('notification baselines and duplicate prevention',()=>{
     expect(value.observe(snapshot([card(10),card(20)]))).toEqual([]);value.clear();expect(value.stats().streams).toBe(0);
   });
   it('bounds retained fingerprints and chooses silence rather than replaying a saturated timestamp',()=>{
-    const value=new NotificationEngine(preferences(),{maxFingerprintsPerStream:8});
+    const value=new BagNotificationFixture(preferences(),{maxFingerprintsPerStream:8});
     const events=Array.from({length:1000},(_,index)=>status(1000,`unrecognized-${index}`,index));
     value.observe(snapshot(events));expect(value.stats().retainedFingerprints).toBe(8);
     expect(value.observe(snapshot([...events,card(1000)]))).toEqual([]);
@@ -132,13 +137,13 @@ describe('notification baselines and duplicate prevention',()=>{
     expect(value.stats().retainedFingerprints).toBeLessThanOrEqual(8);
   });
   it('bounds a large notification burst while preserving the selected card alert priority',()=>{
-    const value=new NotificationEngine(preferences(),{maxNotificationsPerSnapshot:8});value.observe(snapshot([]));
+    const value=new BagNotificationFixture(preferences(),{maxNotificationsPerSnapshot:8});value.observe(snapshot([]));
     const events=[...Array.from({length:1000},(_,index)=>death(index+1)),card(1001)];
     const alerts=value.observe(snapshot(events));expect(alerts).toHaveLength(8);expect(alerts.some(alert=>alert.type==='card')).toBe(true);
     expect(value.observe(snapshot(events))).toEqual([]);
   });
   it('bounds a frontier that grows from sparse to dense and resumes after time advances',()=>{
-    const value=new NotificationEngine(preferences(),{maxFingerprintsPerStream:8});
+    const value=new BagNotificationFixture(preferences(),{maxFingerprintsPerStream:8});
     const events=[status(1000,'hp',10)];value.observe(snapshot(events));
     events.push(...Array.from({length:1000},(_,index)=>status(1000,`unrecognized-${index}`,index)));
     expect(value.observe(snapshot(events))).toEqual([]);expect(value.stats().retainedFingerprints).toBe(8);
@@ -150,7 +155,7 @@ describe('notification baselines and duplicate prevention',()=>{
 describe('weight-verified inventory alerts',()=>{
   const pending=(timestamp:number):NotificationEvent=>({...card(timestamp),eventType:'inventory-ack',rawData:{...verifiedRaw(timestamp),inventoryAction:'pending',parserProof:'pending-own-weight',inventoryWeightProof:undefined,pendingInventory:true}});
   it.each([false,true])('announces confirmation after the exact follow-up boundary only once (incremental=%s)',incremental=>{
-    const value=engine();value.observe(snapshot([status(0,'weight',60000)],{incremental}));
+    const value=new BagNotificationFixture(preferences(),undefined,true);value.observe(snapshot([status(0,'weight',60000)],{incremental}));
     const flow=new InventoryFlow({known:true,slots:[],rejectedChunks:0});flow.observeWeight(60000,0,42);
     const receipt:ReplayEvent={id:'boundary-receipt',eventType:'item-obtained',timestamp:100,itemId:4317,amount:1,actorId:42,packetId:'0x0a37',confidence:'certain',rawData:{result:0}};
     flow.receipt(receipt,5,1,false);flow.observeWeight(60010,200,42);
@@ -165,9 +170,9 @@ describe('weight-verified inventory alerts',()=>{
     expect(value.observe(snapshot(confirmedChanges,{incremental}))).toEqual([]);
   });
   it.each([false,true])('announces a delayed old-timestamp revision exactly once (incremental=%s)',incremental=>{
-    const value=engine();value.observe(snapshot([status(0,'weight',60000)],{incremental}));
+    const value=new BagNotificationFixture(preferences(),undefined,true);value.observe(snapshot([status(0,'weight',60000)],{incremental}));
     expect(value.observe(snapshot([pending(1000),status(1200,'hp',100)],{incremental}))).toEqual([]);
-    const confirmed=[card(1000),status(1500,'weight',60010)];
+    const confirmed=[card(1000),status(1501,'weight',60010)];
     expect(value.observe(snapshot(confirmed,{incremental}))).toEqual([expect.objectContaining({type:'card',amount:1})]);
     expect(value.observe(snapshot(confirmed,{incremental}))).toEqual([]);
     expect(value.observe(snapshot([pending(1000)],{incremental}))).toEqual([]);
@@ -240,7 +245,7 @@ describe('weight threshold and meaningful event semantics',()=>{
     const value=engine();value.observe(snapshot([]));
     const alerts=value.observe(snapshot([card(1,1),card(2,2),card(3,8,999),{...card(4),eventType:'item-ground'},{...card(5),actorId:99}]));
     expect(alerts).toHaveLength(1);expect(alerts[0]).toMatchObject({type:'card',itemId:4317,amount:3});
-    expect(alerts[0].message).toContain('çantaya geldi');expect(alerts[0].message).toContain('Kaynağı doğrulanmadı');
+    expect(alerts[0].message).toContain('çantaya geldi');expect(alerts[0].message).not.toContain('düşürdü');
   });
   it('announces an actual transition into a chosen city once, not its historical initial presence',()=>{
     const value=engine();value.observe(snapshot([]));const events=[map(1,'prontera.gat')];

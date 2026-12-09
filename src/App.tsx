@@ -7,18 +7,20 @@ import type {RareDropEvent} from './shared/rare-drop';
 import type {RareSoundTarget} from './shared/rare-drop-sounds';
 import type {SceneKind} from './shared/scene-durations';
 import type {RareSoundAction} from './components/RareDropSoundSettings';
+import BagStockFinance from './components/BagStockFinance';
 import FinancePanel from './components/FinancePanel';
 import {useFinanceView} from './hooks/useFinanceView';
 import {useKillView} from './hooks/useKillView';
 import {useLiveView} from './hooks/useLiveView';
 import LiveWorkspace from './components/LiveWorkspace';
+import InventoryWorkspace from './components/InventoryWorkspace';
 import TaskbarStrip, {useTaskbarMode} from './components/TaskbarStrip';
+import TaskbarDropScene from './components/TaskbarDropScene';
 import {useTaskbarDropQueue} from './hooks/useTaskbarDropQueue';
 import {generalTaskbarScene} from './domain/taskbar-scenes';
 import {getSceneSeconds} from './shared/scene-durations';
 import KillCountPanel from './components/KillCountPanel';
-import SoloExperience from './components/SoloExperience';
-import type {KillExperienceControl,KillExperienceRateInput} from './shared/kill-experience';
+import ReplayExperienceWorkspace from './components/ReplayExperienceWorkspace';
 import CharacterAlertSettings from './components/CharacterAlertSettings';
 import NotificationCenter from './components/NotificationCenter';
 import {targetIsActive, targetPatch, usesSelectedItemSound} from './domain/alert-targets';
@@ -32,6 +34,7 @@ const kinds: AlertKind[] = ['card', 'old-blue-box', 'glass-bead', 'monster', 'de
 type Run = (operation: (api: DesktopAPI) => Promise<unknown>) => Promise<void>;
 const sections = [
   {id:'live', name:'Canlı takip', icon:'compass'},
+  {id:'inventory', name:'Envanter', icon:'pack'},
   {id:'finance', name:'Finans', icon:'coins'},
   {id:'kill-count', name:'Kill Count', icon:'swords'},
   {id:'experience', name:'EXP Kazanımı', icon:'crystal'},
@@ -48,20 +51,17 @@ export default function App() {
     document.documentElement.dataset.theme = theme;
     if (!window.midgard) try { localStorage.setItem('midgard-ui-theme', theme); } catch { /* The theme still works when storage is unavailable. */ }
   }, [theme]);
-  const [state, setState] = useState<AppState>(empty), [page, setPage] = useState<'live' | 'settings' | 'finance' | 'kill-count' | 'experience'>('live');
-  const [experienceSelection,setExperienceSelection]=useState<{characterKey:string|null;monsterId:number|null;mode:'replay'|'solo';request:number}>({characterKey:null,monsterId:null,mode:'replay',request:0});
-  const acceptState=useCallback((next:AppState)=>setState(previous=>{
-    const current=previous.expansion?.killExperience,incoming=next.expansion?.killExperience;
-    return current&&(!incoming||incoming.revision<current.revision)?{...next,expansion:{...(next.expansion??previous.expansion!),killExperience:current}}:next;
-  }),[]);
-  const openExperience=useCallback((characterKey?:string|null,monsterId?:number|null)=>{setExperienceSelection(previous=>({characterKey:characterKey===undefined?previous.characterKey:characterKey,monsterId:monsterId??null,mode:characterKey===undefined && monsterId===undefined?'replay':'solo',request:previous.request+1}));setPage('experience');},[]);
-  const experienceRate=useCallback(async(input:KillExperienceRateInput)=>{if(!window.midgard)throw new Error('EXP ölçümü için masaüstü uygulamasını aç.');acceptState(await window.midgard.setKillExperienceRate(input));},[acceptState]);
-  const experienceControl=useCallback(async(input:KillExperienceControl)=>{if(!window.midgard)throw new Error('EXP ölçümü için masaüstü uygulamasını aç.');acceptState(await window.midgard.controlKillExperience(input));},[acceptState]);
+  const [state, setState] = useState<AppState>(empty), [page, setPage] = useState<'live' | 'settings' | 'finance' | 'kill-count' | 'experience' | 'inventory'>('live');
   const financeView=useFinanceView();
+  const [financeMode,setFinanceMode]=useState<'stock'|'ledger'>('stock');
+  function toggleFinanceFavorite(id:number){
+    const view=financeView.view,ids=view.favoriteIds;
+    financeView.setView({...view,favoriteIds:ids.includes(id)?ids.filter(value=>value!==id):[...ids,id]});
+  }
   const killView=useKillView();
   const liveView=useLiveView();
   const taskbar=useTaskbarMode();
-  const {current:taskbarScene, enqueue:enqueueScene} = useTaskbarDropQueue(taskbar.active);
+  const {current:scene, enqueue:enqueueScene, dismiss:dismissScene} = useTaskbarDropQueue(taskbar.active || page === 'live');
   const taskbarTrigger=useRef<HTMLButtonElement>(null);
   const settingsNav=useRef<HTMLButtonElement>(null);
   const openSettingsOnReturn=useRef(false);
@@ -103,6 +103,7 @@ export default function App() {
     setFlashes([...visibleFlashes.current]);
   }
   const prefs = state.assistance?.preferences ?? createDefaultAlertPreferences();
+  const silent = prefs.muted || prefs.volume === 0;
   preferences.current = prefs;
   useEffect(() => {
     const api = window.midgard;
@@ -110,7 +111,7 @@ export default function App() {
     let alive = true;
     const output = new AlertAudio(ready => { if (alive) setAudioReady(ready); }); audio.current = output;
     void output.enable().then(ready => { if (alive) setAudioReady(ready); }).catch(() => { if (alive) setError('Ses başlatılamadı. Sesi etkinleştir düğmesini kullanabilirsin.'); });
-    const update = (value: AppState) => { if (alive) { preferences.current = value.assistance?.preferences ?? createDefaultAlertPreferences(); acceptState(value); } };
+    const update = (value: AppState) => { if (alive) { preferences.current = value.assistance?.preferences ?? createDefaultAlertPreferences(); setState(value); } };
     const unsubscribe = api.onUpdate(update);
     const playRareDrop = (event: RareDropEvent) => {
       const currentAudio = () => {
@@ -125,7 +126,7 @@ export default function App() {
       }, event.audio.useSelectedItemSound ? () => api.getAlertSound('card') : undefined)
         .then(played => {
           const prefs = currentAudio();
-          if (alive && !played && !prefs.muted && prefs.volume > 0) setError('Ganimet sesi zamanında çalınamadı. Windows ses çıkışını kontrol et.');
+          if (alive && !played && !prefs.muted && prefs.volume > 0) setError('Ganimet sesi zamanında çalınamadı. Seçili ses çıkışını kontrol et.');
         })
         .catch(() => {if (alive) setError('Ganimet sesi çalınamadı. Bildirim merkezinden ses çıkışını deneyebilirsin.');});
     };
@@ -137,7 +138,7 @@ export default function App() {
         const local=owner ? latestState.current.expansion?.alertPreferences?.[owner]?.legacy : undefined;
         return {...global, muted: global.muted || notification.audio?.muted === true || local?.muted === true,
           volume: global.volume===0 || notification.audio?.volume===0 ? 0 : local?.volume ?? (owner && latestState.current.expansion?.alertPreferences ? global.volume : notification.audio?.volume ?? global.volume)};
-      }).catch(() => { if (alive) setError('Bildirim sesi çalınamadı. Windows ses çıkışını kontrol edip bildirim ayarından sesi deneyebilirsin.'); });
+      }).catch(() => { if (alive) setError('Bildirim sesi çalınamadı. Seçili ses çıkışını kontrol edip bildirim ayarından sesi deneyebilirsin.'); });
       setRecentNotifications(previous=>[notification,...previous.filter(item=>item.id!==notification.id)].slice(0,30));
       const scene=generalRule ? generalTaskbarScene(notification,owner) : null;
       if (scene && enqueueScene(scene,play,getSceneSeconds(latestState.current.assistance?.sceneDurations,scene.category))) return;
@@ -149,6 +150,14 @@ export default function App() {
       timers.current.set(notification.id, timer);
     };
     const removeNotifications = api.onNotification(notification=>showNotification(notification,true));
+    const removeBagGain = api.onBagGain?.(event => {
+      if(!alive) return;
+      void output.notify('bag-gain',()=>{
+        const global=preferences.current, local=latestState.current.expansion?.alertPreferences?.[event.characterKey]?.legacy;
+        return {...global, muted:global.muted || !global.inventoryLootSound || local?.muted===true,
+          volume:global.volume===0?0:local?.volume??event.volume};
+      }).catch(()=>{ if(alive) setError('Çanta sesi çalınamadı.'); });
+    });
     const removeRareDrops = api.onRareDrop?.(event => {
       if (!alive) return;
       if (!enqueueScene(event, () => playRareDrop(event),getSceneSeconds(latestState.current.assistance?.sceneDurations,event.category))) playRareDrop(event);
@@ -161,7 +170,7 @@ export default function App() {
         catch { if (alive) setError('Seçilen ses çözülemedi. Bildirim ayarlarından başka bir ses seçebilirsin.'); }
       }));
     }).catch(e => alive && setError(String(e)));
-    return () => { alive = false; unsubscribe(); removeNotifications(); removeRareDrops?.(); removeExpanded(); for (const timer of timers.current.values()) clearTimeout(timer); timers.current.clear(); visibleFlashes.current = []; output.dispose(); audio.current = null; };
+    return () => { alive = false; unsubscribe(); removeNotifications(); removeBagGain?.(); removeRareDrops?.(); removeExpanded(); for (const timer of timers.current.values()) clearTimeout(timer); timers.current.clear(); visibleFlashes.current = []; output.dispose(); audio.current = null; };
   }, []);
   useEffect(() => { if (!error) return; const timer = setTimeout(() => setError(''), 10000); return () => clearTimeout(timer); }, [error]);
   const operationPending = useRef(false);
@@ -172,13 +181,13 @@ export default function App() {
     try {
       if (!window.midgard) throw new Error('Canlı takip için masaüstü uygulamasını aç.');
       const value = await operation(window.midgard);
-      if (value && typeof value === 'object' && 'records' in value) acceptState(value as AppState);
+      if (value && typeof value === 'object' && 'records' in value) setState(value as AppState);
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { operationPending.current = false; setBusy(false); }
   };
   async function enableAudio() {
     try { if (audio.current) setAudioReady(await audio.current.enable()); }
-    catch { setError('Ses başlatılamadı. Windows ses çıkışını kontrol edip tekrar dene.'); }
+    catch { setError('Ses başlatılamadı. Seçili ses çıkışını kontrol edip tekrar dene.'); }
   }
   function toggleAudio(){if(!audioReady&&!prefs.muted){void enableAudio();return;}void run(api=>api.setAlertPreferences({muted:!prefs.muted}));if(prefs.muted)void enableAudio();}
   function toggleNotificationAudio() {
@@ -221,7 +230,7 @@ export default function App() {
         const played = await output.notifyRare(target, () => preferences.current, api.getRareDropSound,
           () => setError('Seçili ses dosyası okunamadı. Sıradaki kullanılabilir sesi duyacaksın.'),
           target.itemId !== undefined && usesSelectedItemSound(target.itemId,preferences.current,preferences.current) ? () => api.getAlertSound('card') : undefined);
-        if (!played) throw new Error('Ses denemesi çalınamadı. Ses düzeyini ve Windows ses çıkışını kontrol et.');
+        if (!played) throw new Error('Ses denemesi çalınamadı. Ses düzeyini ve seçili ses çıkışını kontrol et.');
         return;
       }
       const choice = await api.chooseRareDropSound(target);
@@ -232,12 +241,12 @@ export default function App() {
     });
   }
   const streams = state.live?.streams ?? [];
-  const farmPrice=useCallback(async(itemId:number,unitPrice:number|null)=>{if(!window.midgard)throw new Error('Masaüstü uygulaması gerekli.');acceptState(await window.midgard.setFarmPrice({itemId,unitPrice}));},[acceptState]);
+  const farmPrice=useCallback(async(itemId:number,unitPrice:number|null)=>{if(!window.midgard)throw new Error('Masaüstü uygulaması gerekli.');setState(await window.midgard.setFarmPrice({itemId,unitPrice}));},[setState]);
   const huntTargets=useCallback(async(ids:number[])=>{
     if(!window.midgard)throw new Error('Masaüstü uygulaması gerekli.');
     const added=ids.some(id=>!preferences.current.selectedMonsterIds.includes(id));
-    acceptState(await window.midgard.setAlertPreferences({selectedMonsterIds:ids,...(added&&{enabled:{monster:true}})}));
-  },[acceptState]);
+    setState(await window.midgard.setAlertPreferences({selectedMonsterIds:ids,...(added&&{enabled:{monster:true}})}));
+  },[setState]);
   const killCharacters=[...new Map([...streams.map(stream=>({key:stream.character?.key??`unassigned:${stream.id}`,name:stream.character?.name??stream.summary?.characterName??stream.filename})),...(state.expansion?.killCount.characters??[]).map(character=>({key:character.characterKey,name:character.characterName}))].map(character=>[character.key,character])).values()];
   const characters=[...new Map([...streams.map(stream=>({key:stream.character?.key??`unassigned:${stream.id}`,name:stream.character?.name??stream.summary?.characterName??stream.filename})),...(state.expansion?.finance.sessions??[]).map(session=>({key:session.characterKey,name:session.characterName}))].map(character=>[character.key,character])).values()];
   // Keep the workspace mounted while the strip is open so draft prices, filters and dialogs survive the round trip.
@@ -246,8 +255,11 @@ export default function App() {
       <div className="assistant-brand"><i className="item-sprite sprite-swords" aria-hidden="true" /><div>MIDGARD<span>LIVE COMPANION</span></div></div>
       <nav aria-label="Ana gezinme">
         {sections.map(({id,name,icon})=><button type="button" key={id} className={page===id?'selected':''}
-          ref={id==='settings'?settingsNav:undefined} aria-current={page===id?'page':undefined} onClick={()=>id==='experience'?openExperience():setPage(id)}>
-          <i className={`item-sprite sprite-${icon}`} aria-hidden="true" />{name}{id==='live'&&<span>{streams.length}</span>}
+          aria-label={id==='kill-count'?name:undefined} aria-describedby={id==='kill-count'?'kill-count-status':undefined}
+          ref={id==='settings'?settingsNav:undefined} aria-current={page===id?'page':undefined} onClick={()=>setPage(id)}>
+          <i className={`item-sprite sprite-${icon}`} aria-hidden="true" />
+          {id==='kill-count'?<b className="kill-nav-title">{name}<small id="kill-count-status" className="kill-estimate-label">Deneysel · Tahmini</small></b>:name}
+          {id==='live'&&<span>{streams.length}</span>}
         </button>)}
       </nav>
       <section className="prenscin-promotion" aria-label="PrensCin tanıtımı"><div className="prenscin-promotion-art" aria-hidden="true" /><strong>PrensCin</strong></section>
@@ -263,7 +275,7 @@ export default function App() {
               aria-pressed={language === code} aria-label={code === 'tr' ? 'Türkçe' : 'English'} title={code === 'tr' ? 'Türkçe' : 'English'}
               onClick={() => { if (language !== code) void chooseLanguage(code).catch(() => setError('Dil tercihi kaydedilemedi.')); }}>{code === 'tr' ? 'TR' : 'ENG'}</button>)}
           </div>
-          {page!=='settings' && <button type="button" className="finance-sound-toggle" aria-label={prefs.muted ? 'Bildirim sesini aç' : !audioReady ? 'Sesli bildirimleri etkinleştir' : 'Bildirim sesini kapat'} disabled={busy} aria-pressed={!prefs.muted&&audioReady} title={prefs.muted ? 'Sessiz mod açık' : !audioReady ? 'Sesli bildirimleri etkinleştir' : 'Bildirim sesi açık'} onClick={toggleAudio}>{prefs.muted ? <VolumeX size={16}/> : <Volume2 size={16}/>}</button>}
+          {page!=='settings' && <button type="button" className="finance-sound-toggle" aria-label={silent ? 'Bildirim sesini aç' : !audioReady ? 'Sesli bildirimleri etkinleştir' : 'Bildirim sesini kapat'} disabled={busy} aria-pressed={!silent&&audioReady} title={silent ? 'Sessiz mod açık' : !audioReady ? 'Sesli bildirimleri etkinleştir' : 'Bildirim sesi açık'} onClick={toggleNotificationAudio}>{silent ? <VolumeX size={16}/> : <Volume2 size={16}/>}</button>}
           <div className="assistant-theme-switch" role="group" aria-label="Görünüm teması">
             <button type="button" aria-label="Açık tema" title="Açık tema" aria-pressed={theme === 'light'} onClick={() => changeTheme('light')}><Sun size={14}/><span>Açık</span></button>
             <button type="button" aria-label="Siyah tema" title="Siyah tema" aria-pressed={theme === 'dark'} onClick={() => changeTheme('dark')}><Moon size={14}/><span>Siyah</span></button>
@@ -271,21 +283,28 @@ export default function App() {
         </div>
       </header>
       <div className="assistant-content">
+        {financeView.error && (page==='inventory'||page==='finance'&&financeMode==='stock') && <div className="assistant-warning" role="alert">{financeView.error} <button type="button" onClick={financeView.retry}>Tekrar dene</button></div>}
         {taskbar.error && <div className="assistant-warning" role="alert">{taskbar.error}</div>}
         {!window.midgard && <div className="assistant-warning">Tarayıcı görünümü. Dosya takibi ve ses seçimi için MIDGARD LIVE masaüstü uygulamasını aç.</div>}
         {state.assistance?.preferenceError && <div className="assistant-warning">{state.assistance.preferenceError}</div>}
         {state.expansion?.error && <div className="assistant-warning" role="alert">Veri işleme uyarısı: {state.expansion.error}</div>}
-        {page === 'live' ? <LiveWorkspace state={state} prefs={prefs} audioReady={audioReady} busy={busy} recentNotifications={recentNotifications} view={liveView.view} onViewChange={liveView.setView} viewReady={liveView.ready&&killView.ready} viewError={liveView.error??killView.error??undefined} onRetryViewSave={()=>{if(liveView.error)liveView.retry();else killView.retry();}} pinnedTargetId={killView.view.pinnedTargetId} onPinnedTarget={id=>killView.setView({...killView.view,pinnedTargetId:id})} onAddFiles={()=>void run(api=>api.addLiveFiles())} onAudioToggle={toggleAudio} onControl={(id,action)=>void run(api=>api.controlLive(id,action))} onAssign={(id,input)=>void run(api=>api.assignCharacter({kind:'stream',id},input))} onOpenFinance={key=>void run(async api=>{const current=await api.getFinanceView();financeView.setView({...current,characterKey:key,tab:'all',scopeMode:'all'});setPage('finance');})} onOpenKillCount={()=>setPage('kill-count')} onOpenExperience={openExperience} onAddFolder={()=>void run(api=>api.addLiveFolder(true))} onRefreshSources={()=>void run(api=>api.refreshLive())}/> : page === 'experience' ? <SoloExperience state={state} liveView={liveView.view} initialMode={experienceSelection.mode} onChooseFolder={()=>void run(api=>api.addLiveFolder(true))} initialCharacterKey={experienceSelection.characterKey} initialMonsterId={experienceSelection.monsterId} requestId={experienceSelection.request} onSaveRate={experienceRate} onControl={experienceControl}/> : page === 'finance' ? <FinancePanel alertBusy={alertBusy} itemAlertActive={id => targetIsActive(prefs, {type: 'item', id})}
-          onRareSound={(category,itemId)=>rareSoundAction('choose',{category,itemId})} onItemAlert={(id, add) => void saveAlert(targetPatch(prefs, {type: 'item', id}, add))} state={state.expansion?.autoFarm} onPrice={farmPrice} view={financeView.view} onViewChange={financeView.setView} viewReady={financeView.ready} viewError={financeView.error??undefined} onRetryViewSave={financeView.retry}/> : page === 'kill-count' ? <KillCountPanel state={state.expansion?.killCount} characters={killCharacters} hunt={state.expansion?.targetHunt} targetIds={prefs.selectedMonsterIds} onTargets={huntTargets} busy={busy} view={killView.view} onViewChange={killView.setView} viewReady={killView.ready} viewError={killView.error??undefined} onRetryViewSave={killView.retry} onOpenExperience={openExperience}/> : <NotificationCenter state={state} characters={characters} prefs={prefs} busy={alertBusy} audioReady={audioReady} onAudioToggle={toggleNotificationAudio} onSave={saveAlert} onSceneDuration={saveSceneDuration} onSound={chooseSound} onRareSound={rareSoundAction} onTest={kind => void run(async api => {await enableAudio(); await api.testAlert(kind);})}>
+        {page === 'live' ? <LiveWorkspace state={state} prefs={prefs} audioReady={audioReady} busy={busy} recentNotifications={recentNotifications} view={liveView.view} onViewChange={liveView.setView} viewReady={liveView.ready&&killView.ready} viewError={liveView.error??killView.error??undefined} onRetryViewSave={()=>{if(liveView.error)liveView.retry();else killView.retry();}} pinnedTargetId={killView.view.pinnedTargetId} onPinnedTarget={id=>killView.setView({...killView.view,pinnedTargetId:id})} onAddFiles={()=>void run(api=>api.addLiveFiles())} onAudioToggle={toggleNotificationAudio} onControl={(id,action)=>void run(api=>api.controlLive(id,action))} onAssign={(id,input)=>void run(api=>api.assignCharacter({kind:'stream',id},input))} onOpenFinance={key=>void run(async api=>{const current=await api.getFinanceView();financeView.setView({...current,characterKey:key,tab:'all',scopeMode:'all'});setFinanceMode('ledger');setPage('finance');})} onOpenKillCount={()=>setPage('kill-count')} onAddFolder={()=>void run(api=>api.addLiveFolder(true))} onRefreshSources={()=>void run(api=>api.refreshLive())}/> : page === 'inventory' ? <InventoryWorkspace favorites={financeView.view.favoriteIds} financeReady={financeView.ready} onFavorite={toggleFinanceFavorite} prefs={prefs} onTarget={id=>void saveAlert(targetPatch(prefs,{type:'item',id},!targetIsActive(prefs,{type:'item',id})))} lootSound={prefs.inventoryLootSound} soundBusy={alertBusy} onLootSound={value=>{if(value)void enableAudio();void saveAlert({inventoryLootSound:value});}} streams={streams} preferredPath={liveView.view.sourcePath} preferredCharacter={liveView.view.characterKey}/> : page === 'experience' ? <ReplayExperienceWorkspace state={state} liveView={liveView.view} onChooseFolder={()=>void run(api=>api.addLiveFolder(true))}/> : page === 'finance' ? <>
+          <div className="bag-finance-modes" role="group" aria-label="Finans kaynağı"><button type="button" aria-pressed={financeMode==='stock'} onClick={()=>setFinanceMode('stock')}>Çanta stoku</button><button type="button" aria-pressed={financeMode==='ledger'} onClick={()=>setFinanceMode('ledger')}>Ganimet defteri</button></div>
+          {financeMode==='stock'?<BagStockFinance streams={streams} prices={state.expansion?.autoFarm.prices??[]} favorites={financeView.view.favoriteIds} ready={financeView.ready} onFavorite={toggleFinanceFavorite} onPrice={farmPrice}/>:<FinancePanel alertBusy={alertBusy} itemAlertActive={id => targetIsActive(prefs, {type: 'item', id})}
+          onRareSound={(category,itemId)=>rareSoundAction('choose',{category,itemId})} onItemAlert={(id, add) => void saveAlert(targetPatch(prefs, {type: 'item', id}, add))} state={state.expansion?.autoFarm} onPrice={farmPrice} view={financeView.view} onViewChange={financeView.setView} viewReady={financeView.ready} viewError={financeView.error??undefined} onRetryViewSave={financeView.retry}/>}</> : page === 'kill-count' ? <KillCountPanel state={state.expansion?.killCount} characters={killCharacters} hunt={state.expansion?.targetHunt} targetIds={prefs.selectedMonsterIds} onTargets={huntTargets} busy={busy} view={killView.view} onViewChange={killView.setView} viewReady={killView.ready} viewError={killView.error??undefined} onRetryViewSave={killView.retry}/> : <NotificationCenter onInventory={()=>setPage('inventory')} state={state} characters={characters} prefs={prefs} busy={alertBusy} audioReady={audioReady} onAudioToggle={toggleNotificationAudio} onSave={saveAlert} onSceneDuration={saveSceneDuration} onSound={chooseSound} onRareSound={rareSoundAction} onTest={kind => void run(async api => {await enableAudio(); await api.testAlert(kind);})}>
           {rareCategories=><CharacterAlertSettings rareCategories={rareCategories} characters={characters} saved={state.expansion?.alertPreferences??{}} global={prefs} busy={busy} onSave={(key,config)=>run(api=>api.setCharacterAlerts(key,config))}/>}
         </NotificationCenter>}
         <footer className="assistant-footer"><ShieldCheck size={14} /> Günlük toplamlar ve fiyatlar saklanır. Replay klasörü yalnız okunur.</footer>
+        {page === 'live' && !taskbar.active && scene && <div className="live-notification-scene">
+          <TaskbarDropScene key={scene.id} scene={scene} streams={streams} appearances={liveView.view.appearanceByCharacter}/>
+          <button type="button" className="live-notification-dismiss" aria-label="Uyarıyı kapat" title="Uyarıyı kapat" onClick={()=>dismissScene(scene)}><X size={18}/></button>
+        </div>}
       </div>
     </main>
     <div className="assistant-flashes" aria-live="polite">{flashes.map(notification => { const Icon = icons[notification.type]; return <div className={`assistant-flash ${notification.type}`} key={notification.id}><Icon size={22} /><div><strong>{notification.character}</strong><p>{notification.message}</p></div><button aria-label="Uyarıyı kapat" onClick={() => dismissFlash(notification.id)}><X size={16} /></button></div>; })}</div>
     {error && <div className="assistant-error" role="alert"><span>{error}</span><button aria-label="Mesajı kapat" onClick={() => setError('')}><X size={16} /></button></div>}
     {busy && <div className="assistant-working">Tercihler uygulanıyor…</div>}
-  </div>{taskbar.active && <TaskbarStrip state={state} view={liveView.view} pending={taskbar.pending} error={error || taskbar.error} notification={flashes[flashes.length-1]} scene={taskbarScene}
+  </div>{taskbar.active && <TaskbarStrip state={state} view={liveView.view} pending={taskbar.pending} error={error || taskbar.error} notification={flashes[flashes.length-1]} scene={scene}
     audioReady={audioReady} audioBusy={alertBusy} onAudioToggle={toggleNotificationAudio}
     onSettings={()=>{openSettingsOnReturn.current=true;void taskbar.change(false);}}
     onExit={()=>{openSettingsOnReturn.current=false;void taskbar.change(false);}}/>}</>;

@@ -55,7 +55,7 @@
 
 /* Frame panels without changing the space reserved for measured character cards. */
 .assistant-shell .assistant-content :is(
-  .live-overview, .live-target, .live-character-row, .live-loot-strip, .live-alerts,
+  .live-overview, .live-target, .live-character-row, .live-alerts,
   .live-runtime, .live-detail, .live-appearance-dialog,
   .finance-stat, .finance-list, .finance-detail, .finance-daily-panel,
   .summary-kill-kpis > section, .kill-list, .kill-daily-panel,
@@ -69,7 +69,7 @@
 }
 
 .assistant-shell .assistant-content :is(
-  .live-search, .live-tools > select, .live-attention-filter, .live-runtime-open,
+  .live-search, .live-tools > select, .live-runtime-open,
   .finance-search, .finance-character-select, .finance-sort-select,
   .kill-search, .kill-character, .kill-sort, .notice-search, .notice-segments,
   .solo-exp-period-switch, .kill-period-controls > [role='group'], .finance-period-controls > [role='group']
@@ -120,7 +120,7 @@
   font-weight: 700;
 }
 
-.assistant-shell.live-page .live-workspace :is(.live-roster-panel h2, .live-alerts h2, .live-loot-strip h2, .live-detail h2) {
+.assistant-shell.live-page .live-workspace :is(.live-roster-panel h2, .live-alerts h2, .live-detail h2) {
   font-family: var(--hud-display);
   font-weight: 700;
 }

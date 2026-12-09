@@ -21,6 +21,7 @@ interface Props {
   busy: boolean;
   audioReady: boolean;
   onAudioToggle: () => void;
+  onInventory?:()=>void;
   onSave: (patch: AlertPreferencesPatch) => Promise<boolean>;
   onSound: (kind: AlertKind, preset?: boolean) => void;
   onTest: (kind: AlertKind) => void;
@@ -43,7 +44,7 @@ function soundDisplayName(name: string | undefined) {
   return !name || /\.(wav|mp3|ogg)$/i.test(name) ? name : serviceMessage(name);
 }
 
-export default function NotificationCenter({state, characters, prefs, busy, audioReady, onAudioToggle, onSave, onSound, onTest, onRareSound, onSceneDuration, children}: Props) {
+export default function NotificationCenter({state, characters, prefs, busy, audioReady, onAudioToggle, onInventory, onSave, onSound, onTest, onRareSound, onSceneDuration, children}: Props) {
   const [local, setLocal] = useState<AlertTargetNames>({items: [], monsters: []});
   const [lookupError, setLookupError] = useState('');
   const [expanded, setExpanded] = useState<Kind | null>(null);
@@ -60,7 +61,7 @@ export default function NotificationCenter({state, characters, prefs, busy, audi
     window.midgard?.getAlertTargetNames().then(names => {if (active) {setLocal(names); setLookupError('');}})
       .catch(() => {if (active) setLookupError('Yerel isim listesi okunamadı. Hedefi ID ile ekleyebilirsin.');});
     return () => {active = false;};
-  }, [state.live?.discovery.folder, state.live?.streams.length, state.expansion?.catalog?.versions]);
+  }, [state.live?.discovery.folder, state.live?.streams.length]);
   const farm = state.expansion?.autoFarm, kills = state.expansion?.killCount;
   const rareCategories = useMemo(() => {
     const categories = new Map<number,RareSoundCategory>([[4317,'card'], ...(local.rareItems ?? [])]);
@@ -71,12 +72,12 @@ export default function NotificationCenter({state, characters, prefs, busy, audi
   }, [local, farm?.revision]);
   const items = useMemo(() => {
     const names = new Map([...basicNames.items, ...local.items]);
-    for (const item of farm?.items ?? []) if (!names.has(item.itemId) || !/^Eşya #\d+$/i.test(item.itemName)) names.set(item.itemId, item.itemName);
+    for (const item of farm?.items ?? []) if (!names.has(item.itemId)) names.set(item.itemId, item.itemName);
     return names;
   }, [local, farm?.revision]);
   const monsters = useMemo(() => {
     const names = new Map([...basicNames.monsters, ...local.monsters]);
-    for (const mob of kills?.monsters ?? []) if (!names.has(mob.monsterId) || !/^(?:Canavar|Yaratık) #\d+$/i.test(mob.monsterName)) names.set(mob.monsterId, mob.monsterName);
+    for (const mob of kills?.monsters ?? []) if (!names.has(mob.monsterId)) names.set(mob.monsterId, mob.monsterName);
     return names;
   }, [local, kills?.revision]);
   const mapKeys = [...new Set([...prefs.cityMaps, ...(state.live?.streams ?? []).map(stream =>
@@ -119,6 +120,10 @@ export default function NotificationCenter({state, characters, prefs, busy, audi
           onBlur={() => {if (volume !== prefs.volume) void onSave({volume});}}/><output>{`%${volume}`}</output></label>
       </div>
     </header>
+    <section className="notice-composer" aria-label="Çanta bildirimleri"><div className="notice-section-head"><h2>Çanta bildirimleri</h2>{onInventory&&<button className="button secondary" onClick={onInventory}>Çantadan eşya seç</button>}</div>
+      <p>Yeni eşya girişi karakterin çantasında doğrulandığında seçtiğin ses ve Discord kuralları uygulanır.</p>
+      <label><input type="checkbox" disabled={busy} checked={prefs.inventoryLootSound} onChange={e=>void onSave({inventoryLootSound:e.target.checked})}/>Çanta giriş sesi</label>
+    </section>
     <AlertQuickAdd prefs={prefs} items={items} rareCategories={rareCategories} monsters={monsters} maps={knownMaps} disabled={busy}
       onAdd={target => onSave(targetPatch(prefs, target, true))}/>
     {lookupError && <p role="alert">{lookupError}</p>}
@@ -179,7 +184,7 @@ export default function NotificationCenter({state, characters, prefs, busy, audi
       </button>
       <div id="character-alert-options" hidden={!characterOpen}>{characterOpen && children(rareCategories)}</div>
     </section>
-    <DiscordSettingsPanel/>
+    <DiscordSettingsPanel items={items}/>
     <UsageGuide/>
   </div>;
 }

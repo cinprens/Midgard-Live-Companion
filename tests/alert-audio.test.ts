@@ -99,6 +99,18 @@ describe('kart ve kostüm sesleri', () => {
     audio.dispose();
   });
 });
+describe('ordinary bag gain audio',()=>{
+  it('uses one short tone per notice and respects both the bag switch and master sound settings',async()=>{
+    const audio=new AlertAudio(),prefs=createDefaultAlertPreferences();
+    await audio.enable();
+    expect(await audio.notify('bag-gain',()=>({...prefs,inventoryLootSound:false}))).toBe(false);
+    expect(await audio.notify('bag-gain',()=>({...prefs,muted:true}))).toBe(false);
+    expect(await audio.notify('bag-gain',()=>({...prefs,volume:0}))).toBe(false);
+    expect(await audio.notify('bag-gain',()=>prefs)).toBe(true);
+    expect(Context.current.oscillators.map(source=>source.frequency.value)).toEqual([880]);
+    audio.dispose();
+  });
+});
 describe('monster alert audio',()=>{
   it('plays a short distinct default tone for monster observations',async()=>{const audio=new AlertAudio();await audio.enable();expect(audio.play('monster',createDefaultAlertPreferences())).toBe(true);expect(Context.current.oscillators.map(source=>source.frequency.value)).toEqual([784,587,784]);expect(Context.current.oscillators.every(source=>source.starts===1)).toBe(true);audio.dispose();});
   it('respects readiness, global mute and volume zero',async()=>{const audio=new AlertAudio(),prefs=createDefaultAlertPreferences();expect(audio.play('monster',prefs)).toBe(false);await audio.enable();expect(audio.play('monster',{...prefs,muted:true})).toBe(false);expect(audio.play('monster',{...prefs,volume:0})).toBe(false);expect(Context.current.oscillators).toHaveLength(0);audio.dispose();});

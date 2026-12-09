@@ -76,7 +76,7 @@ describe('character notification expansion',()=>{
     const rejected=[{...event(1000),rawData:{...raw(1000),inventoryWeightProof:undefined}},...['trade','cart','storage'].map((inventorySource,index)=>({...event(1100+index),rawData:{...raw(1100+index),inventorySource}}))];
     expect(manager.observeLegacy('skadi:42',{...base,events:rejected},prefs)).toEqual([]);
     const events=[...rejected,event(2000)];
-    expect(manager.observeLegacy('skadi:42',{...base,events},prefs)).toEqual([expect.objectContaining({type:'card',amount:1})]);
+    expect(manager.observeLegacy('skadi:42',{...base,events,pickups:[{id:'accepted',itemId:4317,itemName:'Test',category:'ordinary',quantity:1}]},prefs)).toEqual([expect.objectContaining({type:'card',amount:1})]);
     expect(manager.observeLegacy('skadi:42',{...base,events},prefs)).toEqual([]);
   });
   it('validates settings and returns independent configuration copies',()=>{

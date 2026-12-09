@@ -17,12 +17,13 @@ export function useFarmValuation(items:AutoFarmItem[],totals:AutoFarmTotals){
   return useMemo(()=>withFarmPrices(items,totals,farmPriceOverrides()),[items,totals,revision]);
 }
 export interface FarmPriceFieldProps {
-  item:AutoFarmItem;onPrice:SaveFarmPrice;variant?:'default'|'panel';autoFocus?:boolean;
+  item:Pick<AutoFarmItem,'itemId'|'unitPrice'>;onPrice:SaveFarmPrice;variant?:'default'|'panel';autoFocus?:boolean;
   /** Only an explicit Enter, saved without a later edit, invokes this callback. */
   onSaved?:(itemId:number)=>void;
 }
 export default function FarmPriceField({item,onPrice,variant='default',autoFocus=false,onSaved}:FarmPriceFieldProps){
-  useFarmPriceVersion();
+  const revision=useFarmPriceVersion();
+  useEffect(()=>{priceDrafts.reconcile([{itemId:item.itemId,unitPrice:item.unitPrice}]);},[item.itemId,item.unitPrice,revision]);
   const input=useRef<HTMLInputElement>(null),owner=useRef(Symbol('price-editor')),mounted=useRef(false);
   const currentItem=useRef(item.itemId),savedCallback=useRef(onSaved),enterSequence=useRef(0),statusId=useId();
   currentItem.current=item.itemId;savedCallback.current=onSaved;

@@ -49,6 +49,34 @@ describe('incremental v5 packet bridge',()=>{
       expect(events.filter(e=>e.eventType==='disconnect')).toHaveLength(1);
     }
   });
+  it('retains personal level timestamps and award boundaries across fragmented packets and independent tracks',()=>{
+    const award=(amount:number,owner:number)=>{
+      const data=packet(0x07f6,14);
+      view(data).setUint32(2,owner,true);view(data).setInt32(6,amount,true);view(data).setUint16(10,1,true);
+      return data;
+    };
+    const pairs = [
+      [100,award(20,42)],[200,status(11,41)],[250,status(55,21)],[270,status(11,41)],
+      [280,award(999,777)],[290,award(50,42)],[500,status(11,42)],[700,status(5,800)],
+    ] as const;
+    const file=fixture(pairs.map(([time,data])=>({time,data})),undefined,
+      concat(tlv(1015,concat(u32(900),u32(0))),tlv(1018,concat(u32(1000),u32(0)))));
+    const full=parseReplay(file.full.buffer,'levels.rrf').summary.liveTelemetry!;
+    const parser=new IncrementalReplayParser(file.bootstrap,'levels.rrf');
+    const first=push(parser,file.frames.subarray(0,49)).summary.liveTelemetry!;
+    const after=push(parser,file.frames.subarray(49),true).summary.liveTelemetry!;
+    expect(after).toEqual(full);
+    expect(full.levelClockMs).toBe(700);
+    expect(full.levelRuns?.base).toMatchObject({fromRecordingStart:true,transitions:[
+      {level:41,atMs:200,recordedAwards:20},{level:42,atMs:500,recordedAwards:70},
+    ]});
+    expect(full.levelRuns?.job?.transitions).toHaveLength(1);
+    expect(first.levelRuns?.base?.transitions).toHaveLength(1);
+    expect(push(parser,bytes(0)).summary.liveTelemetry).toEqual(full);
+    const cached=fixture([{time:500,data:status(11,42)}],status(11,41));
+    expect(parseReplay(cached.full.buffer,'cached.rrf').summary.liveTelemetry?.levelRuns?.base)
+      .toMatchObject({fromRecordingStart:false,transitions:[{level:42,atMs:500}]});
+  });
   it('publishes only timed EXP readings at the latest level without changing prior snapshots',()=>{
     const packets = [[1,850], [22,900], [2,460], [11,41], [22,1200], [55,1], [2,5], [23,300], [1,0]];
     const file = fixture(packets.map(([key,value],index) => ({time:index+1,data:status(key,value)})),status(1,700));

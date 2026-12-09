@@ -5,3 +5,5 @@
 *.ico binary
 *.wav binary
 *.woff2 binary
+*.icns binary
+*.command text eol=lf

@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {_electron as electron} from 'playwright';
-import {seedLiveAdventure} from './live-adventure-fixtures.mjs';
+import {adventureNames, seedLiveAdventure} from './live-adventure-fixtures.mjs';
 import {status, verifiedItemReceipt} from './assistance-fixtures.mjs';
 
 await using output = await mkdtempDisposable(path.join(tmpdir(), 'midgard-audio-'));
@@ -56,7 +56,9 @@ async function checkSignal(label, id, count, expected) {
 }
 
 try {
-  await app.firstWindow();
+  const context = app.context();
+  const page = context.pages()[0] ?? await context.waitForEvent('page');
+  await page.waitForURL(url => url.protocol === 'file:');
   await until('live replay baseline', async () => {
     if (!document.querySelector('.taskbar-launch')) return false;
     const state = await window.midgard?.getState();
@@ -93,10 +95,18 @@ try {
   assert.equal(await run(() => navigator.userActivation.hasBeenActive), false);
   await receive(972, 32, 12900, 710000);
   await checkSignal('Cold start, selected item and custom WAV', 972, 1, 'buffers');
+  const mainScene = page.locator('.live-notification-scene .taskbar-drop-scene');
+  assert.equal(await mainScene.locator('.drop-fighter-name strong').textContent(), adventureNames[0]);
+  assert.ok((await mainScene.locator('.drop-prize-name strong').textContent()).trim());
+  const [sceneBox, sidebar, topbar] = await Promise.all([mainScene, page.locator('.assistant-sidebar'), page.locator('.assistant-topbar')].map(node => node.boundingBox()));
+  assert.ok(sceneBox.x >= sidebar.x + sidebar.width && sceneBox.y >= topbar.y + topbar.height);
+  const dropId = await mainScene.getAttribute('data-drop-id');
   assert.equal(await run(() => navigator.userActivation.hasBeenActive), false);
 
   await run(() => document.querySelector('.taskbar-launch').click());
   await until('taskbar layout', () => !!document.querySelector('.taskbar-party-row'));
+  assert.equal(await page.locator('.taskbar-strip .taskbar-drop-scene').getAttribute('data-drop-id'), dropId);
+  assert.equal(await run(() => window.audioProbe.buffers), 1);
   await app.evaluate(({BaseWindow}) => BaseWindow.getAllWindows().find(win => win.contentView.children[0]?.webContents).hide());
   const windowState = await app.evaluate(({BaseWindow}) => {
     const win = BaseWindow.getAllWindows().find(win => win.contentView.children[0]?.webContents);

@@ -9,6 +9,10 @@ export function usesSelectedItemSound(itemId: number, effective: AlertPreference
     (selectedItemIds(effective).includes(itemId) || global.enabled.card && global.selectedCardIds.includes(itemId));
 }
 
+export function selectedForItemAlerts(id:number,effective:AlertPreferences,global:AlertPreferences):boolean {
+  return targetIsActive(effective,{type:'item',id}) || usesSelectedItemSound(id,effective,global);
+}
+
 export function itemAlertKind(id: number): AlertKind {
   if (id === OLD_BLUE_BOX_ITEM_ID) return 'old-blue-box';
   return 'card';

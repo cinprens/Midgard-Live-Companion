@@ -75,7 +75,7 @@ export class LiveOnlySession {
   private overrides=new Map<string,PreferenceBinding>();
   readonly sounds:Partial<Record<AlertKind,MemorySound>>={};
   constructor(public preferences:LiveOnlyPreferences){for(const binding of preferences.manualBindings)this.overrides.set(canonicalKey(binding.sourcePath),{...binding});}
-  identityFor(sourcePath:string,summary:AnalysisSummary|null,streamId:string):CharacterIdentity{
+  identityFor(sourcePath:string,summary:Pick<AnalysisSummary,'characterName'|'playerId'>|null,streamId:string):CharacterIdentity{
     const manual=this.overrides.get(canonicalKey(sourcePath));
     const recordedName=summary?.characterName;
     return manual?{key:manual.key,name:manual.name,source:'manual',playerId:null}:recordedName?{key:`recorded:${summary?.playerId??'unknown'}:${encodeURIComponent(recordedName)}`,name:recordedName,source:'recorded',playerId:summary?.playerId??null}:{key:`unassigned:${streamId}`,name:'Karakter adı bekleniyor',source:'unassigned',playerId:summary?.playerId??null};

@@ -33,11 +33,46 @@ describe('RRF inventory snapshot is baseline, never income',()=>{
     expect(decodeInventorySeed([{id:4510,data:record(5,501,1)},{id:4601,data:record(5,501,1)}]).slots).toHaveLength(1);
   });
 });
+describe('current character inventory',()=>{
+  it('keeps live worn and personal-tab fields distinct from item type and available equip locations',()=>{
+    const flow=new InventoryFlow(seed());
+    control(flow,start());
+    expect(flow.currentItems()).toBeUndefined();
+    const potion=list(0,19,645,21);
+    potion[11]=2; potion[38]=3;
+    const bible=packet(0x0b39,73),v=view(bible);
+    v.setUint16(2,73,true); v.setUint16(5,20,true); v.setUint32(7,28621,true);
+    bible[11]=5; v.setUint32(12,2,true); bible[72]=5;
+    control(flow,potion); control(flow,bible); control(flow,end());
+    const snapshot=flow.currentItems();
+    expect(flow.currentItems()).toBe(snapshot);
+    expect(snapshot).toMatchObject([
+      {slot:17,itemId:645,amount:21,wearState:0,favorite:true},
+      {slot:18,itemId:28621,amount:1,wearState:0,favorite:true}
+    ]);
+    const use=packet(0x01c8,15);
+    view(use).setUint16(2,19,true);view(use).setUint32(4,645,true);view(use).setUint32(8,42,true);
+    view(use).setUint16(12,20,true);use[14]=1;
+    control(flow,use,500);
+    const wear=packet(0x0999,11);view(wear).setUint16(2,20,true);view(wear).setUint32(4,2,true);
+    wear[10]=1;control(flow,wear);expect(flow.currentItems()?.[1].wearState).toBe(0);
+    wear[10]=0;control(flow,wear);
+    const mark=packet(0x0908,5);view(mark).setUint16(2,20,true);mark[4]=1;control(flow,mark);
+    expect(flow.currentItems()).toMatchObject([{amount:20,favorite:true},{wearState:2,favorite:false}]);
+    const off=packet(0x099a,9);view(off).setUint16(2,20,true);control(flow,off);
+    expect(flow.currentItems()?.[1].wearState).toBe(0);
+    expect(snapshot).toMatchObject([{amount:21},{wearState:0,favorite:true}]);
+    control(flow,start(2));control(flow,list(2,19,611,419));control(flow,end(2));
+    expect(flow.currentItems()?.map(x=>x.itemId)).toEqual([645,28621]);
+    control(flow,start());control(flow,end());expect(flow.currentItems()).toEqual([]);
+  });
+});
 describe('verified delta receipts and conservative refresh exclusions',()=>{
   it('counts the added delta, not the whole prior stack, and supports history only with context',()=>{
     const flow=new InventoryFlow(seed()),event=receipt(100,125);flow.observeWeight(1000,0,42);flow.receipt(event,5,3,false);flow.observeWeight(1125,101,42);flow.finalize(1000,false);
     expect(event).toMatchObject({amount:125,rawData:{beforeAmount:20,inventoryAction:'incoming',quantitySemantics:'added-delta',inventoryHistoryReliable:true,replayContextVerified:true,skadiVerified:false}});
     expect(isReliableInventoryIncoming(event)).toBe(true);
+    expect(event.rawData?.bagAmountAfter).toBe(145);
     expect(flow.summary([event]).incomingQuantity).toBe(125);
   });
   it('keeps an ACK without a bag baseline out of automatic valuation',()=>{

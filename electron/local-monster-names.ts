@@ -8,12 +8,17 @@ export interface LocalMonsterNames {names:Map<number,string>;source:'calculator-
 export function parseCalculatorMonsterNames(payload:string):Map<number,string>{
   if(Buffer.byteLength(payload,'utf8')>MAX_CATALOG_BYTES)throw new Error('Yerel yaratık kataloğu boyut sınırını aşıyor.');
   const value:unknown=JSON.parse(payload);
-  if(!value||typeof value!=='object'||!('monsters' in value)||!Array.isArray(value.monsters)||value.monsters.length>MAX_MONSTERS)throw new Error('Yerel yaratık kataloğu tanınmadı.');
+  return calculatorNameRows(value, 'monsters');
+}
+
+export function calculatorNameRows(value:unknown, kind:'monsters'|'items'):Map<number,string>{
+  const rows=value && typeof value==='object' ? (value as Record<string,unknown>)[kind] : null;
+  if(!Array.isArray(rows)||rows.length>(kind==='monsters'?MAX_MONSTERS:200000))throw new Error('Yerel ad kataloğu tanınmadı.');
   const names=new Map<number,string>();
-  for(const row of value.monsters){
-    if(!row||typeof row!=='object'||!Number.isSafeInteger(row.id)||row.id<1||row.id>0xffffffff||typeof row.name!=='string')throw new Error('Yerel yaratık kaydı geçersiz.');
+  for(const row of rows){
+    if(!row||typeof row!=='object'||!Number.isSafeInteger(row.id)||row.id<1||row.id>0xffffffff||typeof row.name!=='string')throw new Error('Yerel katalog kaydı geçersiz.');
     const name=row.name.normalize('NFC').trim();
-    if(!name||name.length>300||/[\u0000-\u001f\u007f\ufffd]/.test(name)||names.has(row.id))throw new Error('Yerel yaratık adı veya kimliği geçersiz.');
+    if(!name||name.length>300||/[\u0000-\u001f\u007f\ufffd]/.test(name)||names.has(row.id))throw new Error('Yerel katalog adı veya kimliği geçersiz.');
     names.set(row.id,name);
   }
   return names;
@@ -23,7 +28,9 @@ async function regularFile(file:string,maximum:number):Promise<boolean>{
 }
 /** The caller supplies the local Calculator installation directory; no remote requests or writes. */
 export async function loadCalculatorMonsterNames(directory:string):Promise<LocalMonsterNames>{
-  const database=path.resolve(directory,'Veriler','ragnarok.sqlite');
+  const root=await realpath(directory).catch(()=>null);
+  if(!root)return{names:new Map(),source:'none'};
+  const database=path.join(root,'Veriler','ragnarok.sqlite');
   if(await regularFile(database,MAX_DATABASE_BYTES)){
     let db:DatabaseSync|undefined;
     try{
@@ -35,7 +42,7 @@ export async function loadCalculatorMonsterNames(directory:string):Promise<Local
       }
     }catch{/* A missing/unsupported saved catalog can use the installed baseline below. */}finally{db?.close();}
   }
-  const file=path.resolve(directory,'resources','app','data','catalog.json');
+  const file=path.join(root,'resources','app','data','catalog.json');
   if(await regularFile(file,MAX_CATALOG_BYTES)){
     let handle:Awaited<ReturnType<typeof open>>|undefined;
     try{

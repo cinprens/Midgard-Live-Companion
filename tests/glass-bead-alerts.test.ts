@@ -1,24 +1,25 @@
+import {BagNotificationFixture} from './bag-notification-fixture';
 import { describe, expect, it } from 'vitest';
-import { GLASS_BEAD_ITEM_ID, NotificationEngine, createDefaultAlertPreferences, validateAlertPreferences } from '../src/domain/notifications';
+import { GLASS_BEAD_ITEM_ID, createDefaultAlertPreferences, validateAlertPreferences } from '../src/domain/notifications';
 import type { AlertPreferences, NotificationEvent, NotificationSnapshot } from '../src/domain/notifications';
 
 const verifiedRaw = (timestamp:number,owner=42) => ({result:0,inventoryAction:'incoming',parserProof:'source-defined-add-delta',quantitySemantics:'added-delta',inventoryBaseline:false,inventorySource:'unknown',inventoryWeightProof:{kind:'own-weight-increase',ownerActorId:owner,before:60000,after:60010,receiptTimestamp:timestamp,weightTimestamp:timestamp+500,confirmedAt:timestamp+500,scope:'receipt-batch'}});
 const bead = (timestamp: number, amount = 1, patch: Partial<NotificationEvent> = {}): NotificationEvent => ({
   id: `bead-${timestamp}`, timestamp, eventType: 'item-obtained', itemId: 746,
-  amount, actorId: 42, packetId: '0x0a37', confidence: 'certain', rawData: verifiedRaw(timestamp), ...patch,
+  amount, actorId: 42, packetId: '0x0a37', confidence: 'certain', rawData: {...verifiedRaw(timestamp),slot:5,beforeAmount:5,bagAmountAfter:5+amount}, ...patch,
 });
 const snapshot = (events: readonly NotificationEvent[], patch: Partial<NotificationSnapshot> = {}): NotificationSnapshot => ({
   streamId: 'glass-a', recordingId: 'recording-a', character: 'QA Glass Bead', playerId: 42, events, ...patch,
 });
-const engine = (patch: Partial<AlertPreferences> = {}) => new NotificationEngine(validateAlertPreferences({
+const engine = (patch: Partial<AlertPreferences> = {}) => new BagNotificationFixture(validateAlertPreferences({
   selectedCardIds: [4317], enabled: { 'glass-bead': true }, ...patch,
 }));
 
 describe('Glass Bead as an ordinary item target', () => {
   it('leaves Glass Bead off by default and accepts it as an explicit item target', () => {
     expect(createDefaultAlertPreferences().enabled['glass-bead']).toBe(false);
-    const value = new NotificationEngine(validateAlertPreferences({ selectedCardIds: [746] }));
-    const fresh=new NotificationEngine(); fresh.observe(snapshot([])); expect(fresh.observe(snapshot([bead(1)]))).toEqual([]);
+    const value = new BagNotificationFixture(validateAlertPreferences({ selectedCardIds: [746] }));
+    const fresh=new BagNotificationFixture(); fresh.observe(snapshot([])); expect(fresh.observe(snapshot([bead(1)]))).toEqual([]);
     value.observe(snapshot([])); expect(value.observe(snapshot([bead(1)]))[0]).toMatchObject({type:'card',itemId:746,subject:'Glass Bead'});
   });
   it('uses the locally confirmed item identity independently of the selected cards', () => {
@@ -27,7 +28,7 @@ describe('Glass Bead as an ordinary item target', () => {
     const alerts = value.observe(snapshot([bead(1)]));
     expect(alerts).toHaveLength(1);
     expect(alerts[0]).toMatchObject({ type: 'card', itemId: 746, amount: 1 });
-    expect(alerts[0].message).toContain('Glass Bead çantaya geldi (1 adet). Kaynağı doğrulanmadı.');
+    expect(alerts[0].message).toContain('Glass Bead çantaya geldi (1 adet).');
     expect(value.getPreferences().selectedCardIds).toEqual([4317]);
   });
 
@@ -40,9 +41,9 @@ describe('Glass Bead as an ordinary item target', () => {
   });
 
   it('deduplicates repeated observations while retaining distinct identical packets at one timestamp', () => {
-    const value = engine(); value.observe(snapshot([bead(1000)]));
+    const value = engine(); value.observe(snapshot([]));
     const events = [bead(1000), bead(1000, 1, { id: 'next-position' }), bead(1000, 1, { id: 'third-position' })];
-    expect(value.observe(snapshot(events))[0]).toMatchObject({ type: 'card', amount: 2 });
+    expect(value.observe(snapshot(events))[0]).toMatchObject({ type: 'card', amount: 3 });
     expect(value.observe(snapshot(events))).toEqual([]);
     expect(value.observe(snapshot(events.slice(0, 1)))).toEqual([]);
     expect(value.observe(snapshot(events))).toEqual([]);
@@ -117,20 +118,20 @@ describe('Glass Bead as an ordinary item target', () => {
     expect(value.observe(snapshot([bead(1), bead(2)], { recordingId: 'recording-b' }))).toEqual([]);
     expect(value.observe(snapshot([bead(1), bead(2), bead(3)], { recordingId: 'recording-b' }))).toHaveLength(1);
     value.remove('glass-a'); expect(value.observe(snapshot([bead(1), bead(2)]))).toEqual([]);
-    const restarted = new NotificationEngine(value.getPreferences());
+    const restarted = new BagNotificationFixture(value.getPreferences());
     expect(restarted.observe(snapshot([bead(1), bead(2), bead(3)]))).toEqual([]);
     expect(restarted.observe(snapshot([bead(1), bead(2), bead(3), bead(4)]))).toHaveLength(1);
   });
 
   it('keeps simultaneous character streams independent', () => {
-    const value = engine(); value.observe(snapshot([])); value.observe(snapshot([], { streamId: 'glass-b' }));
+    const value = engine(); value.observe(snapshot([])); value.observe(snapshot([], { streamId: 'glass-b',character:'Other character' }));
     expect(value.observe(snapshot([bead(1)]))[0]?.streamId).toBe('glass-a');
-    expect(value.observe(snapshot([bead(1)], { streamId: 'glass-b' }))[0]?.streamId).toBe('glass-b');
+    expect(value.observe(snapshot([bead(1)], { streamId: 'glass-b',character:'Other character' }))[0]?.streamId).toBe('glass-b');
     expect(value.observe(snapshot([bead(1)]))).toEqual([]);
   });
 
   it('keeps both item notifications in a bounded burst ahead of less urgent events', () => {
-    const value = new NotificationEngine(validateAlertPreferences({ selectedCardIds: [4317], enabled: { 'glass-bead': true } }), { maxNotificationsPerSnapshot: 2 });
+    const value = new BagNotificationFixture(validateAlertPreferences({ selectedCardIds: [4317], enabled: { 'glass-bead': true } }), { maxNotificationsPerSnapshot: 2 });
     value.observe(snapshot([]));
     const deaths = Array.from({ length: 20 }, (_, index) => ({ eventType: 'player-death', timestamp: index + 1, targetId: 42 }));
     const alerts = value.observe(snapshot([...deaths, bead(21), bead(22, 1, { itemId: 4317 })]));

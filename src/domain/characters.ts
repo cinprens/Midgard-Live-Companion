@@ -40,7 +40,7 @@ export function mergeItemObservations(values: readonly (ItemObservationSummary|u
   for(const value of available) {
     result.groundCount+=value.groundCount;result.groundQuantity+=value.groundQuantity;
     result.obtainedCount+=value.obtainedCount;result.obtainedQuantity+=value.obtainedQuantity;
-    for(const item of value.items){const total=items.get(item.itemId) ?? {itemId:item.itemId,groundCount:0,groundQuantity:0,obtainedCount:0,obtainedQuantity:0};total.groundCount+=item.groundCount;total.groundQuantity+=item.groundQuantity;total.obtainedCount+=item.obtainedCount;total.obtainedQuantity+=item.obtainedQuantity;items.set(item.itemId,total);}
+    for(const item of value.items){const total=items.get(item.itemId) ?? {itemId:item.itemId,groundCount:0,groundQuantity:0,obtainedCount:0,obtainedQuantity:0};if(item.itemName)total.itemName=item.itemName;total.groundCount+=item.groundCount;total.groundQuantity+=item.groundQuantity;total.obtainedCount+=item.obtainedCount;total.obtainedQuantity+=item.obtainedQuantity;items.set(item.itemId,total);}
   }
   result.items=[...items.values()].sort((a,b)=>b.obtainedQuantity-a.obtainedQuantity || b.groundQuantity-a.groundQuantity || a.itemId-b.itemId);return result;
 }

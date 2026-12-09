@@ -31,6 +31,7 @@ export interface AnalysisSummary {
   timeline: { minute: number; deaths: number; damage: number }[];
   itemObservations?: ItemObservationSummary;
   liveTelemetry?: import('../parser/types').LiveTelemetry;
+  inventory?: (import('../parser/inventory').InventorySlot & {itemName: string})[];
   inventoryBaselineKnown?: boolean;
   inventoryPendingCount?: number;
 }
@@ -39,7 +40,7 @@ export interface ItemObservationSummary {
   groundQuantity: number;
   obtainedCount: number;
   obtainedQuantity: number;
-  items: { itemId: number; groundCount: number; groundQuantity: number; obtainedCount: number; obtainedQuantity: number }[];
+  items: { itemId: number; itemName?: string; groundCount: number; groundQuantity: number; obtainedCount: number; obtainedQuantity: number }[];
   personalDropCount: null;
   confidence: 'observed-only';
 }
@@ -69,7 +70,7 @@ export type LiveStreamStatus = 'queued' | 'reading' | 'analyzing' | 'following' 
 export interface RecentLootSummary {
   pickupCount: number;
   totalQuantity: number;
-  items: {itemId: number; quantity: number}[];
+  items: {itemId: number; quantity: number; itemName?:string}[];
 }
 export interface DailyLootSummary {
   /** İstanbul calendar day, using the same dated receipts as the finance archive. */
@@ -183,6 +184,7 @@ export interface DesktopAPI {
   setDiscordSettings(patch: import('./discord').DiscordSettingsPatch): Promise<import('./discord').DiscordSettings>;
   testDiscordNotification(): Promise<void>;
   closeStartup(): void;
+  onBagGain(callback: (event: {streamId:string; characterKey:string; volume:number}) => void): () => void;
   onRareDrop(callback: (event: import('./rare-drop').RareDropEvent) => void): () => void;
   compareReplayExperience?(mode: 'tracked' | 'choose'): Promise<import('../domain/replay-experience-comparison').ReplayComparisonResult | null>;
   getTaskbarMode(): Promise<boolean>;

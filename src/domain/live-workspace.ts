@@ -1,3 +1,4 @@
+import {bagOwner} from '../shared/bag-owner';
 import type {AlertPreferences,AppState,LiveStreamState,LiveStreamStatus} from '../shared/types';
 import type {AutoFarmCharacter} from '../shared/auto-farm';
 import type {KillCountCharacter} from '../shared/kill-count';
@@ -71,11 +72,17 @@ export function isLiveSourceActive(value:LiveStreamState|LiveStreamStatus):boole
 const sourcePathKey=(value:string)=>value.replace(/\//g,'\\').toLowerCase();
 export function selectedLiveSource(streams:readonly LiveStreamState[],preferredSource?:string|null):LiveStreamState|undefined {
   const progressing=streams.filter(stream=>stream.sourceMode==='folder'&&isLiveSourceActive(stream)).sort((a,b)=>(Date.parse(b.lastValidatedProgressAt??'')||0)-(Date.parse(a.lastValidatedProgressAt??'')||0));
-  return progressing[0]??streams.find(stream=>stream.id===preferredSource)??(preferredSource?streams.find(stream=>sourcePathKey(stream.sourcePath)===sourcePathKey(preferredSource)):undefined)??streams.find(isLiveSourceActive)??streams[0];
+  const lastConfirmed=streams.filter(stream=>stream.sourceMode==='folder' && stream.summary && stream.lastValidatedProgressAt)
+    .sort((a,b)=>Date.parse(b.lastValidatedProgressAt!)-Date.parse(a.lastValidatedProgressAt!))[0];
+  return progressing[0]??streams.find(stream=>stream.id===preferredSource)??(preferredSource?streams.find(stream=>sourcePathKey(stream.sourcePath)===sourcePathKey(preferredSource)):undefined)??lastConfirmed??streams.find(isLiveSourceActive)??streams[0];
 }
 
 function assignedKey(stream:LiveStreamState):string|null {
   return stream.character&&stream.character.source!=='unassigned'&&stream.character.key?stream.character.key:null;
+}
+
+export function liveSourceGroupKey(stream:LiveStreamState):string {
+  return assignedKey(stream) ?? `stream:${stream.id}`;
 }
 
 /** A recorded/assigned character occupies one row. Unassigned sources remain independent. */
@@ -84,7 +91,7 @@ export function groupLiveSources(streams:readonly LiveStreamState[]):Map<string,
   for(const stream of streams){
     if(seen.has(stream.id))continue;
     seen.add(stream.id);
-    const key=assignedKey(stream)??`stream:${stream.id}`;
+    const key=liveSourceGroupKey(stream);
     const group=groups.get(key)??[];group.push(stream);groups.set(key,group);
   }
   return groups;
@@ -106,7 +113,7 @@ export function buildLiveWorkspaceRows(state:AppState,prefs:AlertPreferences,pre
     }
     const weight=stream.summary?.liveTelemetry?.weightPercent;
     if(typeof weight==='number'&&Number.isFinite(weight)&&weight>=threshold)reasons.add('Son bilinen ağırlık uyarı eşiğinde');
-    return{key,name:(stream.character?.name||stream.summary?.characterName||stream.filename).normalize('NFC'),streams,stream,threshold,attention:reasons.size>0,attentionReasons:[...reasons],farm:identity?farms.get(identity):undefined,kill:identity?kills.get(identity):undefined};
+    return{key,name:(stream.character?.name||stream.summary?.characterName||stream.filename).normalize('NFC'),streams,stream,threshold,attention:reasons.size>0,attentionReasons:[...reasons],farm:identity&&stream.character?farms.get(bagOwner(stream.summary,stream.character).key):undefined,kill:identity?kills.get(identity):undefined};
   });
 }
 
@@ -166,4 +173,32 @@ export function liveWorkspacePage<T>(rows:readonly T[],page:number,size:number):
   const safeSize=Number.isFinite(size)?Math.max(1,Math.min(10,Math.floor(size))):1;
   const pages=Math.max(1,Math.ceil(rows.length/safeSize)),safePage=Number.isFinite(page)?Math.max(0,Math.min(pages-1,Math.floor(page))):0;
   return{rows:rows.slice(safePage*safeSize,(safePage+1)*safeSize),page:safePage,pages,from:rows.length?safePage*safeSize+1:0,to:Math.min(rows.length,(safePage+1)*safeSize),size:safeSize};
+}
+
+/** Characters without a saved slot keep their stable discovery order. */
+export function applyCharacterOrder(rows: readonly LiveWorkspaceRow[], order: readonly string[]) {
+  if (!order.length) return rows;
+  const remaining = new Map(rows.map(row => [row.key, row]));
+  const sorted: LiveWorkspaceRow[] = [];
+  for (const key of order) {
+    const row = remaining.get(key);
+    if (row) {
+      sorted.push(row);
+      remaining.delete(key);
+    }
+  }
+  return [...sorted, ...remaining.values()];
+}
+
+/** Reorder the current roster while preserving saved slots for absent characters. */
+export function moveCharacter(order: readonly string[], roster: readonly string[], from: string, to: string): string[] {
+  const source = roster.indexOf(from), target = roster.indexOf(to);
+  if (source < 0 || target < 0 || source === target) return [...order];
+  const moved = [...roster];
+  moved.splice(source, 1);
+  moved.splice(target, 0, from);
+  const present = new Set(roster);
+  let next = 0;
+  const result = order.map(key => present.has(key) ? moved[next++] : key);
+  return result.concat(moved.slice(next));
 }

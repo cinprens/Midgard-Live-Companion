@@ -42,6 +42,10 @@ try{
   check(await page.locator('.assistant-hero,.assistant-audio-strip').count()===0,'Live uses the compact header without duplicate large banners');
   check(await page.locator('.live-workspace input[data-price-item-id],.live-workspace .farm-price-field').count()===0,'Live creates no hidden per-item price editors');
   const second=initial.live.streams.find(stream=>stream.character.name===names[1]),first=initial.live.streams.find(stream=>stream.character.name===names[0]);
+  check(await page.locator('[data-live-global-target]').count()===0,'No hunt appears until a target is pinned');
+  await page.locator('.live-runtime-open').click();
+  await page.locator('.live-target-preference select').selectOption('1313');
+  await page.locator('.live-runtime .live-back').click();
   const originalFinanceView=await page.evaluate(()=>window.midgard.getFinanceView()),originalKillView=await page.evaluate(()=>window.midgard.getKillView());
   const originalLedger=JSON.stringify(initial.expansion.finance);
   const searchStart=performance.now();await search().fill('ipek');await page.getByRole('button',{name:`${names[1]} ayrıntılarını aç`,exact:true}).waitFor();const searchMs=Math.round(performance.now()-searchStart);check(await page.locator('.live-character-row').count()===1,'Turkish accent-insensitive search finds the requested character');
@@ -52,7 +56,7 @@ try{
   await page.evaluate(()=>window.midgard.setFarmPrice({itemId:501,unitPrice:500}));
   await wait(page,async()=>{const s=await window.midgard.getState();return s.expansion.autoFarm.prices.some(item=>item.itemId===501&&item.unitPrice===500);});
   check((await detail().locator('.live-farm-summary').innerText()).includes('Kısmi'),'Missing item prices stay explicitly partial in the read-only Farm summary');
-  await page.getByRole('checkbox',{name:'Dikkat gerekenler',exact:true}).check();check(await page.locator('.live-character-row').count()===1,'Attention filter isolates the one selected-source weight warning');await page.getByRole('checkbox',{name:'Dikkat gerekenler',exact:true}).uncheck();
+  await page.getByRole('button',{name:'Dikkat gerekenler',exact:true}).click();check(await page.locator('.live-character-row').count()===1,'Attention filter isolates the one selected-source weight warning');await page.getByRole('button',{name:'Dikkat gerekenler',exact:true}).click();
   await row(second.id).getByRole('button',{name:new RegExp('favorilere ekle$')}).click();await wait(page,async key=>(await window.midgard.getLiveView()).favoriteKeys.includes(key),second.character.key);check(true,'Character favorites are persisted independently of sound targets');
   await append(0,[...mobDeath(1003,1313,'Mobster',players[0]),status(24,70000),status(6,5000)],730000);await wait(page,async()=>(await window.midgard.getState()).expansion.targetHunt.targets[0].deathCount===4);
   check(await detail().getAttribute('data-live-character')===second.character.key&&(await detail().locator('[data-live-character-target]').innerText()).trim().startsWith('2'),'An unrelated source update preserves selected character and its scoped target count');
@@ -82,7 +86,7 @@ try{
   await detail().getByRole('button',{name:'Özete dön',exact:true}).click();await app.evaluate(({BaseWindow})=>BaseWindow.getAllWindows()[0].setSize(1480,1000));
   await app.evaluate(({BaseWindow},streamId)=>{const win=BaseWindow.getAllWindows()[0];for(let i=0;i<45;i++)win.contentView.children[0].webContents.send('midgard:notification',{id:`qa-injected-${i}`,type:'weight',streamId,character:'QA Uyarı',at:new Date().toISOString(),message:`SYNTHETIC bildirim ${i}`});},first.id);
   await page.waitForFunction(()=>document.querySelector('.live-alerts header')?.textContent?.includes('30'));await clearFlashes();check(await page.locator('.live-alert-item').count()<=2,'The recent notification feed is bounded and only a small page is rendered');
-  const more=[];for(let i=0;i<12;i++){const file=path.join(sources,`SYNTHETIC-more-${i}.rrf`);await writeFile(file,fixture(2,`QA Ek Karakter ${i}`,100+i));more.push(file);}await add(more);await page.getByRole('button',{name:'Karakter listesini yenile',exact:true}).click();await noScroll('Many-character pagination');check(await page.locator('.live-character-row').count()<=10,'A growing source list remains a bounded page rather than a growing wall of cards');
+  const more=[];for(let i=0;i<12;i++){const file=path.join(sources,`SYNTHETIC-more-${i}.rrf`);await writeFile(file,fixture(2,`QA Ek Karakter ${i}`,100+i));more.push(file);}await add(more);await noScroll('Many-character pagination');check(await page.locator('.live-character-row').count()<=10,'A growing source list remains a bounded page rather than a growing wall of cards');
   check(JSON.stringify((await state()).expansion.finance)===originalLedger&&JSON.stringify(await page.evaluate(()=>window.midgard.getFinanceView()))===JSON.stringify(originalFinanceView),'Live source controls, favorites and filters leave the legacy ledger and Finance preferences unchanged');
   await detail().locator('.live-farm-summary').getByRole('button',{name:'Finans’ta aç',exact:true}).click();await page.locator('.finance-workspace').waitFor();check(await page.getByRole('combobox',{name:'Karakter seç',exact:true}).inputValue()===first.character.key,'Finance opens in the selected character scope');
   const scopedFinance=await page.evaluate(()=>window.midgard.getFinanceView());check(scopedFinance.favoriteIds.includes(603)&&scopedFinance.hiddenIds.includes(746)&&scopedFinance.sort==='name-asc'&&scopedFinance.pageSize===100,'Cross-page Finance navigation preserves pre-existing favorites, hidden items and view settings');

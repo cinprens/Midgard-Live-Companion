@@ -112,6 +112,10 @@ body { background: #f5f3ec; }
 }
 .assistant-shell .assistant-sidebar-label { margin: 40px 11px 14px; color: #7a816d; font-size: 9px; letter-spacing: 1.7px; }
 .assistant-shell .assistant-sidebar nav { gap: 7px; }
+.kill-nav-title, .kill-title-line { display: flex; flex-wrap: wrap; align-items: center; }
+.kill-nav-title { gap: 3px 6px; min-width: 0; font: inherit; text-align: start; }
+.kill-title-line { gap: 4px 10px; }
+.kill-estimate-label { width: fit-content; padding: 2px 5px; border: 1px solid currentColor; border-radius: 4px; color: inherit; font: 600 10px/1.2 system-ui, sans-serif; white-space: nowrap; }
 .assistant-shell .assistant-sidebar nav button {
   min-height: 45px;
   padding: 11px 12px;

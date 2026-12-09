@@ -1,3 +1,4 @@
+import {itemDisplayName,monsterDisplayName,type ReplayNames} from '../../src/shared/replay-names';
 import { randomUUID, createHash } from 'node:crypto';
 import { opendir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
@@ -14,6 +15,7 @@ export interface StableSnapshotMeta {
   initial?:boolean;
 }
 export interface LiveControllerOptions {
+  names?:ReplayNames;
   workerPath?:string;
   bridgeWorkerPath?:string;
   parser?:SnapshotParser;
@@ -47,19 +49,21 @@ interface Entry {
 }
 interface FolderCandidate {path:string;signature:string;identity:string;size:number;}
 const keyFor=(file:string)=>process.platform==='win32'?file.toLowerCase():file;
+const latestEventTime=(parsed:ParsedReplay)=>parsed.events.reduce((latest,event)=>event.eventType!=='unknown'&&Number.isFinite(event.timestamp)?Math.max(latest,event.timestamp):latest,-1);
 const observationNotice='DENEYSEL SNAPSHOT: Skadi canlı çözümleme doğrulanmadı. Sabit boyut, kaydın kapandığını kanıtlamaz.';
-const toSummary=(parsed:ParsedReplay):AnalysisSummary=>({
+const toSummary=(parsed:ParsedReplay,names?:ReplayNames):AnalysisSummary=>({
   durationMs:parsed.summary.durationMs,startedAt:parsed.summary.startedAt,mapName:parsed.summary.mapName,
   characterName:parsed.summary.characterName,playerId:parsed.summary.playerId,deaths:parsed.summary.observedDeaths,
   personalKills:parsed.summary.certainPersonalKills,inferredKills:parsed.summary.estimatedPersonalKills,
   partyKills:parsed.summary.partyKills,unknownKills:parsed.summary.unknownKills,damage:parsed.summary.totalDamage,
   exp:parsed.summary.totalExp,drops:parsed.summary.dropCount,
   liveTelemetry:parsed.summary.liveTelemetry,
+  inventory:parsed.summary.inventory?.map(item=>({...item,itemName:itemDisplayName(item.itemId,names?.items)})),
   inventoryBaselineKnown:parsed.summary.inventoryFlow?.baselineKnown,
   inventoryPendingCount:parsed.summary.inventoryFlow?.pendingCount,
-  itemObservations:parsed.summary.itemObservations?{...parsed.summary.itemObservations,items:parsed.summary.itemObservations.items.slice(0,1000)}:undefined,
+  itemObservations:parsed.summary.itemObservations?{...parsed.summary.itemObservations,items:parsed.summary.itemObservations.items.slice(0,1000).map(item=>({...item,itemName:itemDisplayName(item.itemId,names?.items)}))}:undefined,
   // Stream cards retain bounded summaries. The archive callback receives the complete parsed snapshot.
-  monsters:parsed.summary.monsters.slice(0,1000).map(monster=>({monsterId:monster.monsterId,name:monster.name.slice(0,1024),deaths:monster.observedDeaths,personalKills:monster.certainPersonalKills,inferredKills:monster.estimatedPersonalKills,partyKills:monster.partyKills,damage:monster.damage,lastSeenMs:monster.lastSeenMs})),
+  monsters:parsed.summary.monsters.slice(0,1000).map(monster=>({monsterId:monster.monsterId,name:monsterDisplayName(monster.monsterId,names?.monsters),deaths:monster.observedDeaths,personalKills:monster.certainPersonalKills,inferredKills:monster.estimatedPersonalKills,partyKills:monster.partyKills,damage:monster.damage,lastSeenMs:monster.lastSeenMs})),
   timeline:parsed.summary.timeline.slice(-1440),
 });
 
@@ -89,7 +93,8 @@ export class LiveController {
     this.idleAfterMs=Math.max(1000,Math.floor(options.idleAfterMs??15000));this.maxInactiveFolderStreams=Math.max(1,Math.floor(options.maxInactiveFolderStreams??32));
     this.cacheBudget=Math.floor(this.limits.memoryBudgetBytes/3);
     const activeBudget=this.limits.memoryBudgetBytes-this.cacheBudget;
-    this.heapAllowance=Math.min(128*MIB,Math.max(16*MIB,Math.floor(activeBudget/3)));
+    // Reserve the IO buffers as well as the heap when sizing three resident readers.
+    this.heapAllowance=Math.min(128*MIB,Math.max(16*MIB,(Math.floor(activeBudget/(3*MIB))-2)*MIB));
     // Tiny injected-parser test budgets need no native worker heap reservation.
     if(options.parser)this.heapAllowance=0;
     if(activeBudget<=this.heapAllowance)throw new Error('Canlı analiz için ayrılan bellek bütçesi işçi başlatmaya yeterli değil.');
@@ -97,11 +102,24 @@ export class LiveController {
     if(!options.parser&&!options.workerPath)throw new Error('Canlı analiz işçisi yolu gerekli.');
     this.parser=options.parser??workerSnapshotParser(options.workerPath!,Math.max(16,Math.floor(this.heapAllowance/MIB)));
     if(!options.parser){
-      const workers=Math.max(1,Math.min(this.limits.maxWorkers,Math.floor(activeBudget/(this.heapAllowance+2*MIB))));
-      this.limits.maxWorkers=workers;
-      this.bridge=new ReplayBridge({workerPath:options.bridgeWorkerPath??path.join(path.dirname(options.workerPath!),'bridge-worker.cjs'),maxSessions:workers,heapLimitMb:Math.max(16,Math.floor(this.heapAllowance/MIB)),batchBytes:256*1024});
+      const residentReaders=Math.max(1,Math.floor(activeBudget/(this.heapAllowance+2*MIB)));
+      this.limits.maxWorkers=Math.min(this.limits.maxWorkers,residentReaders);
+      this.bridge=new ReplayBridge({workerPath:options.bridgeWorkerPath??path.join(path.dirname(options.workerPath!),'bridge-worker.cjs'),maxSessions:residentReaders,heapLimitMb:Math.max(16,Math.floor(this.heapAllowance/MIB)),batchBytes:256*1024});
     }
     this.queue=new FairWorkQueue(this.limits.maxWorkers,activeBudget,()=>this.emit());
+  }
+  /** Relabel settled streams after a local catalog changes, without rereading their Replay. */
+  setNames(names:ReplayNames):void{
+    this.options.names=names;
+    for(const {state} of this.entries.values()){
+      const summary=state.summary;
+      if(!summary)continue;
+      const observed=summary.itemObservations;
+      state.summary={...summary,
+        monsters:summary.monsters.map(row=>({...row,name:monsterDisplayName(row.monsterId,names.monsters)})),
+        itemObservations:observed && {...observed,items:observed.items.map(row=>({...row,itemName:itemDisplayName(row.itemId,names.items)}))},
+      };
+    }
   }
   snapshot():LiveRuntimeState{
     const streams=[...this.entries.values()].map(entry=>({...entry.state,diagnostics:[...entry.state.diagnostics]}));
@@ -169,23 +187,26 @@ export class LiveController {
     entry.state.lastSuccessfulReadAt=null;entry.state.lastValidatedProgressAt=null;entry.activityReplayFrontier=-1;entry.acceptedPacketFrontier=0;entry.acceptedRecordingStartedAt=undefined;
     if(entry.state.sourceMode==='folder'){entry.folderNeedsBaseline=true;entry.activityReplayFrontier=-1;entry.state.liveActivity='waiting';entry.state.lastValidatedProgressAt=null;}
   }
+  private clearRecording(entry:Entry):void{
+    this.resetSuccessfulRead(entry);
+    entry.state.summary=null;entry.state.contentHash=undefined;entry.state.readPosition=0;
+    entry.state.packetCount=0;entry.state.eventCount=0;entry.savedHash=null;entry.lastParsed=undefined;
+  }
   private prepareSuccessfulReadScope(entry:Entry,parsed:ParsedReplay,recordingReset=false):void{
     if(recordingReset||entry.acceptedRecordingStartedAt!==undefined&&entry.acceptedRecordingStartedAt!==parsed.summary.startedAt)this.resetSuccessfulRead(entry);
   }
-  private commitSuccessfulRead(entry:Entry,parsed:ParsedReplay,baseline=false):void{
+  private commitSuccessfulRead(entry:Entry,parsed:ParsedReplay,baseline=false,frontier=latestEventTime(parsed)):void{
     entry.acceptedRecordingStartedAt=parsed.summary.startedAt;
     if(entry.state.sourceMode==='folder'){
-      const frontier=parsed.events.reduce((latest,event)=>event.eventType!=='unknown'&&Number.isFinite(event.timestamp)&&event.timestamp>=0?Math.max(latest,event.timestamp):latest,-1);
       const progressed=Number.isSafeInteger(parsed.packetCount)&&parsed.packetCount>entry.acceptedPacketFrontier&&frontier>(entry.activityReplayFrontier??-1);
       if(!entry.folderNeedsBaseline&&progressed){const now=new Date(this.clock()).toISOString();entry.state.liveActivity='live';entry.state.lastValidatedProgressAt=now;entry.state.lastSuccessfulReadAt=now;}
       entry.acceptedPacketFrontier=Math.max(entry.acceptedPacketFrontier,parsed.packetCount);entry.activityReplayFrontier=Math.max(entry.activityReplayFrontier??-1,frontier);return;
     }
     if(Number.isSafeInteger(parsed.packetCount)&&parsed.packetCount>entry.acceptedPacketFrontier){
-      const latest=parsed.events.reduce((end,event)=>event.eventType!=='unknown' && Number.isFinite(event.timestamp)?Math.max(end,event.timestamp):end,-1);
-      if(!baseline && entry.acceptedPacketFrontier>0 && latest>(entry.activityReplayFrontier??-1)){
+      if(!baseline && entry.acceptedPacketFrontier>0 && frontier>(entry.activityReplayFrontier??-1)){
         entry.state.lastValidatedProgressAt=new Date(this.clock()).toISOString();
       }
-      entry.activityReplayFrontier=Math.max(latest,entry.activityReplayFrontier??-1);
+      entry.activityReplayFrontier=Math.max(frontier,entry.activityReplayFrontier??-1);
       entry.acceptedPacketFrontier=parsed.packetCount;entry.state.lastSuccessfulReadAt=new Date(this.clock()).toISOString();
     }
   }
@@ -200,7 +221,7 @@ export class LiveController {
   private async resetFolderEntry(entry:Entry,candidate?:FolderCandidate,recordingReset=false):Promise<void>{
     entry.generation++;this.queue.cancel(entry.state.id);entry.reader.releaseBuffer();
     await this.bridge?.release(entry.state.id);
-    if(recordingReset)this.resetSuccessfulRead(entry);
+    if(recordingReset)this.clearRecording(entry);
     else{entry.folderNeedsBaseline=true;entry.state.liveActivity=entry.state.lastValidatedProgressAt?'idle':'waiting';}
     entry.folderAwaitingChange=true;entry.recordingResetPending=entry.recordingResetPending||recordingReset;
     entry.failureSignature=undefined;entry.retryAt=undefined;entry.failures=0;
@@ -274,7 +295,7 @@ export class LiveController {
         const info=await entry.reader.inspect();const signature=fileSignature(info),now=this.clock();
         if(signature!==entry.signature){
           const replaced=entry.signature?.split(':').slice(0,3).join(':')!==signature.split(':').slice(0,3).join(':')||info.size<entry.state.fileSize;
-          if(replaced)this.resetSuccessfulRead(entry);
+          if(replaced&&entry.signature!==null)this.clearRecording(entry);
           if(replaced||entry.retryAt===Infinity){entry.failureSignature=undefined;entry.retryAt=undefined;entry.failures=0;}
           entry.signature=signature;entry.lastChangeAt=now;entry.stableSamples=1;entry.state.fileSize=info.size;
         }
@@ -325,7 +346,7 @@ export class LiveController {
       stable=stable&&entry.signature===snapshot.signature&&this.clock()-entry.lastChangeAt>=this.limits.settleMs;
       entry.state.contentHash=hash;entry.state.packetCount=parsed.packetCount;entry.state.eventCount=parsed.events.length;
       entry.state.diagnostics=[observationNotice,...parsed.diagnostics.slice(0,100).map(item=>`[${item.code}] ${item.message}`),...parsed.unknownPackets.slice(0,100).map(item=>`[UNKNOWN_PACKET] ${item.packetId}: ${item.count}`)];
-      const supported=parsed.status==='supported'||parsed.status==='partial';if(supported)entry.state.summary=toSummary(parsed);
+      const supported=parsed.status==='supported'||parsed.status==='partial';if(supported)entry.state.summary=toSummary(parsed,this.options.names);
       entry.state.status=!supported?'error':stable?'settled':'following';entry.parsedSignature=snapshot.signature;
       if(supported&&current()){
         this.prepareSuccessfulReadScope(entry,parsed,entry.recordingResetPending);
@@ -359,6 +380,7 @@ export class LiveController {
     try{
       if(!current())return;
       entry.state.status='reading';this.emit();
+      const completed: {parsed?:ParsedReplay; frontier:number} = {frontier:-1};
       const result=await this.bridge!.run({streamId:entry.state.id,sourcePath:entry.state.sourcePath,filename:entry.state.filename,verify:stable},signal,async(parsed,meta)=>{
         if(!current())return;
         applyMeta(meta);
@@ -367,20 +389,28 @@ export class LiveController {
         this.prepareSuccessfulReadScope(entry,parsed,recordingReset);
         if(recordingReset){entry.state.summary=null;entry.state.packetCount=0;entry.state.eventCount=0;entry.savedHash=null;entry.lastParsed=undefined;}
         entry.state.revision++;
-        entry.state.packetCount=parsed.packetCount;
-        entry.state.eventCount=parsed.incremental?.eventCount??parsed.events.length;
-        entry.state.summary=toSummary(parsed);entry.state.status='analyzing';
+        entry.state.status='analyzing';
         entry.state.diagnostics=['Artımlı okuma: yalnız yeni ve değişen desteklenen olaylar işlenir. Skadi uyumluluğu deneysel.',...parsed.diagnostics.slice(0,100).map(value=>`[${value.code}] ${value.message}`),...parsed.unknownPackets.slice(0,100).map(value=>`[UNKNOWN_PACKET] ${value.packetId}: ${value.count}`)];
         await this.options.onSnapshot?.(parsed,{streamId:entry.state.id,sourcePath:entry.state.sourcePath,filename:entry.state.filename,revision:entry.state.revision,size:meta.size,hash:meta.hash,observedAt:new Date(this.clock()).toISOString(),readPosition:meta.readPosition,recordingReset,initial:meta.initial||entry.folderNeedsBaseline===true});
         if(!current())return;
-        this.commitSuccessfulRead(entry,parsed,meta.initial);
-        if(!meta.catchingUp&&entry.state.sourceMode==='folder'){entry.folderNeedsBaseline=false;entry.recordingResetPending=false;}
-        entry.lastParsed={...parsed,events:[]};
+        completed.frontier=Math.max(completed.frontier,latestEventTime(parsed));
+        if(!meta.catchingUp)completed.parsed={...parsed,events:[]};
         this.emit();
       });
       if(!current())return;
       applyMeta(result);
       if(result.pending){entry.state.status='following';entry.state.diagnostics=[...entry.state.diagnostics.filter(value=>!value.startsWith('[PENDING]')),...(result.diagnostics??[]).map(value=>`[PENDING] ${value}`)];return;}
+      // Raw events are ingested per batch. Display only the verified end of this read.
+      if(completed.parsed){
+        const parsed=completed.parsed;
+        entry.lastParsed=parsed;
+        entry.state.summary=toSummary(parsed,this.options.names);
+        entry.state.packetCount=parsed.packetCount;
+        entry.state.eventCount=parsed.incremental?.eventCount??parsed.events.length;
+        this.commitSuccessfulRead(entry,parsed,result.initial,completed.frontier);
+        if(entry.state.sourceMode==='folder')entry.folderNeedsBaseline=false;
+        entry.recordingResetPending=false;
+      }
       entry.failureSignature=undefined;entry.retryAt=undefined;entry.failures=0;
       entry.parsedSignature=result.signature;
       stable=stable&&result.signature===expectedSignature&&entry.signature===result.signature;
@@ -392,7 +422,7 @@ export class LiveController {
       if(stable&&current())entry.stableProcessedSignature=result.signature;
     }catch(error){
       if(current()){
-        if(entry.lastParsed){entry.state.summary=toSummary(entry.lastParsed);entry.state.packetCount=entry.lastParsed.packetCount;entry.state.eventCount=entry.lastParsed.incremental?.eventCount??entry.lastParsed.events.length;}
+        if(entry.lastParsed){entry.state.summary=toSummary(entry.lastParsed,this.options.names);entry.state.packetCount=entry.lastParsed.packetCount;entry.state.eventCount=entry.lastParsed.incremental?.eventCount??entry.lastParsed.events.length;}
         else{entry.state.summary=null;entry.state.packetCount=0;entry.state.eventCount=0;}
         entry.failures=(entry.failures??0)+1;entry.failureSignature=expectedSignature;
         const text=this.message(error),permanent=/memory limit|out of memory|metadata sınırı|desteklenmiyor|güvenli.*sınır/i.test(text);

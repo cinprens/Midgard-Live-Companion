@@ -79,7 +79,7 @@ describe('Kill Count workspace SSR contracts',()=>{
   it('does not invent wall-clock ages or personal kills from observational rows',()=>{
     const anchored=state([{...sample[0],totals:{...sample[0].totals,timeBasis:'observation-anchor'}}]);
     const html=renderToStaticMarkup(createElement(KillCountPanel,{state:anchored,characters:[]}));
-    expect(html).toContain('data-summary-kills="true">34');expect(html).toContain('hasara dayalı tahmindir');
+    expect(html).toContain('data-summary-kills="true">34');expect(html).toContain('Deneysel · Tahmini');
     expect(html).toContain('Tarihi doğrulanamayan kesimler Tümü içinde korunur');
     for(const removed of ['data-kill-metric=','18:42:00','2026-11-02T18:42:00Z','Son görülme'])expect(html).not.toContain(removed);
     expect(anchored.totals).toMatchObject({totalKills:null,confirmedPersonalKills:0,unknownDeaths:34});

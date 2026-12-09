@@ -5,7 +5,7 @@ import type { AlertPreferences, LiveNotification, NotificationEvent, Notificatio
 
 export interface MonsterDeathAlertOptions {
   clock?:()=>number;
-  nameForMonster?:(monsterId:number,observedName?:string)=>string|undefined|null;
+  nameForMonster?:(monsterId:number)=>string|undefined|null;
   /** Optional per-character burst throttle; this is not cross-client kill deduplication. */
   perCharacterCooldownMs?:number;
   seenTtlMs?:number;
@@ -107,7 +107,7 @@ export class MonsterDeathAlertEngine {
       const last=this.cooldowns.get(characterKey);
       if(this.cooldown>0&&last!==undefined&&now-last<this.cooldown)continue;
       if(output.length>=this.maxNotifications)continue;
-      const resolved=this.nameForMonster?.(event.monsterId!,event.monsterName)??event.monsterName??(event.monsterId===1313?'Mobster':`Yaratık #${event.monsterId}`);
+      const resolved=this.nameForMonster?.(event.monsterId!)??event.monsterName??(event.monsterId===1313?'Mobster':`Yaratık #${event.monsterId}`);
       const name=resolved.trim().normalize('NFC').slice(0,120)||`Yaratık #${event.monsterId}`;
       output.push({id:`monster:${snapshot.streamId}:${++this.sequence}`,type:'monster',streamId:snapshot.streamId,character:snapshot.character,
         at:new Date(now).toISOString(),monsterId:event.monsterId,amount:1,subject:name,characterKey:snapshot.characterKey,

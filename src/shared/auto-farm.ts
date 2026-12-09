@@ -1,3 +1,11 @@
+/** A personal slot increase accepted and committed by the live farm ledger. */
+export interface BagPickup {
+  id: string;
+  itemId: number;
+  itemName: string;
+  quantity: number;
+  category: 'ordinary' | 'card' | 'costume';
+}
 export type AutoFarmStatus='waiting'|'tracking'|'paused'|'missing'|'stopped'|'unavailable';
 export type AutoFarmTimeBasis='replay-start'|'observation-anchor'|'mixed';
 export interface AutoFarmPrice {itemId:number;unitPrice:number|null;updatedAt:string;}

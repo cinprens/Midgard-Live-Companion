@@ -156,6 +156,29 @@
   white-space: nowrap;
 }
 .taskbar-strip:has(.taskbar-drop-scene) :is(.taskbar-strip-sound, .taskbar-strip-exit) { position: relative; z-index: 2; }
+.live-page .assistant-content { position: relative; }
+.live-notification-scene {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  isolation: isolate;
+}
+.live-notification-scene .drop-portrait, .live-notification-scene .drop-art {
+  --art-size: clamp(70px, 13vw, 210px);
+}
+.live-notification-scene .live-notification-dismiss {
+  position: absolute;
+  z-index: 2;
+  top: 12px;
+  right: 12px;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid #ead6ab;
+  color: #fff2da;
+  background: #232338;
+}
 @media (min-width: 621px) and (max-height: 145px) {
   .drop-duel { padding-block: 15px 6px; }
   .drop-portrait, .drop-art { --art-size: min(12vw, 62vh); }

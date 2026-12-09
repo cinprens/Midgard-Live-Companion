@@ -2,7 +2,7 @@ import bundled from '../src/data/public-game-names.json';
 import type {AlertTargetNames} from '../src/domain/alert-targets';
 import type {RareDropCategory} from '../src/shared/rare-drop';
 
-type NameSnapshot = {cards: ReadonlyMap<number,string>; costumes: ReadonlyMap<number,string>; monsters: ReadonlyMap<number,string>};
+type NameSnapshot = {items?: ReadonlyMap<number,string>; cards: ReadonlyMap<number,string>; costumes: ReadonlyMap<number,string>; monsters: ReadonlyMap<number,string>};
 type ImportedItem = {itemId: number; name: string; category: string | null};
 
 function nameMap(rows: readonly (readonly (string | number)[])[]): Map<number,string> {
@@ -17,12 +17,17 @@ const publicNames = {cards: nameMap(bundled.cards), costumes: nameMap(bundled.co
 
 // Names and search suggestions only. A suggestion never proves what entered a character's inventory.
 export class ReferenceGameNames {
-  readonly items = new Map<number,string>();
+  readonly items = nameMap(bundled.items);
   readonly monsters = new Map<number,string>();
   private readonly suggestions = new Map<number,RareDropCategory>();
 
   constructor(personal?: NameSnapshot) {
-    for (const source of personal ? [publicNames, personal] : [publicNames]) {
+    const sources: NameSnapshot[] = personal ? [publicNames, personal] : [publicNames];
+    for (const source of sources) {
+      for (const [id, name] of source.items ?? []) {
+        this.items.set(id, name);
+        this.suggestions.delete(id);
+      }
       for (const [id,name] of source.cards) {
         this.items.set(id,name);
         this.suggestions.set(id,'card');

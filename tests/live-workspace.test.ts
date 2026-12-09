@@ -1,14 +1,14 @@
 import {describe,expect,it,vi} from 'vitest';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
-import type {AlertPreferences,AnalysisSummary,AppState,LiveStreamState} from '../src/shared/types';
+import type {AlertPreferences,AnalysisSummary,AppState,LiveNotification,LiveStreamState} from '../src/shared/types';
 import type {AutoFarmCharacter,AutoFarmItem,AutoFarmTotals} from '../src/shared/auto-farm';
 import type {KillCountCharacter,KillCountMonster,KillCountTotals} from '../src/shared/kill-count';
 import type {LiveTelemetry} from '../src/parser/types';
 import {createDefaultAlertPreferences} from '../src/domain/notifications';
 import {createDefaultLiveView} from '../src/shared/live-view';
 import type {LiveAppearanceId} from '../src/shared/live-appearance';
-import {buildLiveWorkspaceRows,filterLiveWorkspaceRows,isLiveSourceActive,liveHealthPercent,liveKnownFarmSummary,liveSourceCoverage,liveSourceIssue,liveTargetCount,liveWorkspacePage,paginateLiveSourceFields,selectedLiveSource,stableLiveWorkspaceRows} from '../src/domain/live-workspace';
+import {applyCharacterOrder,moveCharacter,buildLiveWorkspaceRows,filterLiveWorkspaceRows,isLiveSourceActive,liveHealthPercent,liveKnownFarmSummary,liveSourceCoverage,liveSourceIssue,liveTargetCount,liveWorkspacePage,paginateLiveSourceFields,selectedLiveSource,stableLiveWorkspaceRows} from '../src/domain/live-workspace';
 import {buildTaskbarPartyRows,isTaskbarSourceLive,taskbarPartyReading,taskbarPartyTotals} from '../src/domain/taskbar-party';
 
 // Pixel assets are verified by packaged UI QA; rendering behavior uses stable URLs.
@@ -134,7 +134,7 @@ describe('Taskbar party membership',()=>{
       stream('archived','a',{status:'paused'}, {zenyReceived:4000}),
       stream('second','b',{character:{key:'b',name:'Çağrı',source:'manual',playerId:null},taskbarDay:day(0)}, {zenyReceived:0}),
       stream('third','c',{taskbarDay:day(50)}, {zenyReceived:120}),stream('fourth','d'),stream('fifth','e'),
-    ],[farm('a',[item(603,100)]),farm('b',[item(603,100)]),farm('c',[item(603,100)])]);
+    ],[farm('a',[item(603,100)]),farm('recorded:42:'+encodeURIComponent('Çağrı'),[item(603,100)]),farm('c',[item(603,100)])]);
     const html=renderToStaticMarkup(createElement(TaskbarStrip,{state:source,view:createDefaultLiveView(),pending:false,error:'',onSettings:()=>{},onExit:()=>{}}));
     expect(html.match(/<article\b/g)).toHaveLength(5);
     expect(html).toContain('data-stream-id="current"');
@@ -147,6 +147,13 @@ describe('Taskbar party membership',()=>{
 });
 
 describe('Live workspace identities and source selection',()=>{
+  it('keeps the last confirmed folder source when progress stops',()=>{
+    const older=stream('old','a',{sourceMode:'folder',liveActivity:'idle',lastValidatedProgressAt:'2026-12-09T08:00:00Z'},{weight:300});
+    const latest=stream('new','a',{sourceMode:'folder',liveActivity:'idle',lastValidatedProgressAt:'2026-12-09T10:00:00Z'},{weight:700,sp:50});
+    expect(selectedLiveSource([older,latest])).toBe(latest);
+    expect(selectedLiveSource([latest,older])).toBe(latest);
+    expect(selectedLiveSource([older,latest],older.sourcePath)).toBe(older);
+  });
   it('groups by assigned identity while keeping unassigned or identical display names distinct',()=>{
     const unknown={key:'unassigned',name:'Çağrı',source:'unassigned' as const,playerId:null};
     const source=state([stream('one'),stream('two'),stream('three','b',{character:{key:'b',name:'Çağrı',source:'manual',playerId:null}}),stream('four',null,{character:unknown}),stream('five',null,{character:unknown})],[farm(),farm('b')],[kill(),kill('b')]);
@@ -311,15 +318,25 @@ describe('Live source health and measured field pagination',()=>{
 });
 
 describe('Dense live workspace rendering',()=>{
-  async function render(source:AppState,selected:string|null=null,appearanceByCharacter:Record<string,LiveAppearanceId>={}){
+  async function render(source:AppState,selected:string|null=null,appearanceByCharacter:Record<string,LiveAppearanceId>={},pinnedTargetId:number|null=1313,recentNotifications:LiveNotification[]=[]){
     const {default:LiveWorkspace}=await import('../src/components/LiveWorkspace');
     const noop=()=>{};
-    return renderToStaticMarkup(createElement(LiveWorkspace,{state:source,prefs:prefs(),audioReady:true,busy:false,recentNotifications:[],view:{...createDefaultLiveView(),appearanceByCharacter,characterKey:selected,sourcePath:selected?source.live!.streams.find(item=>item.character?.key===selected)?.sourcePath??null:null},pinnedTargetId:1313,onViewChange:noop,onPinnedTarget:noop,onAddFiles:noop,onAudioToggle:noop,onControl:noop,onAssign:noop,onOpenFinance:noop,onOpenKillCount:noop,onAddFolder:noop,onRefreshSources:noop}));
+    return renderToStaticMarkup(createElement(LiveWorkspace,{state:source,prefs:prefs(),audioReady:true,busy:false,recentNotifications,view:{...createDefaultLiveView(),appearanceByCharacter,characterKey:selected,sourcePath:selected?source.live!.streams.find(item=>item.character?.key===selected)?.sourcePath??null:null},pinnedTargetId,onViewChange:noop,onPinnedTarget:noop,onAddFiles:noop,onAudioToggle:noop,onControl:noop,onAssign:noop,onOpenFinance:noop,onOpenKillCount:noop,onAddFolder:noop,onRefreshSources:noop}));
   }
   it('offers one folder choice and no repeated individual file picker',async()=>{
     const html=await render(state([]));
     expect((html.match(/>Replay klasörünü seç<\/button>/g)??[])).toHaveLength(1);
     expect(html).not.toContain('Dosya ekle');expect(html).not.toContain('Dosya seç');expect(html).toContain('Sonraki açılışlarda seçimin hatırlanır');
+  });
+  it('shows the selected character’s recorded SP on the dashboard and taskbar, including zero',async()=>{
+    const source=state([stream('first','a',{}, {sp:0,maxSp:782}),stream('second','b',{}, {sp:449,maxSp:776})]);
+    const dashboard=await render(source,'a');
+    const {default:TaskbarStrip}=await import('../src/components/TaskbarStrip');
+    const taskbar=renderToStaticMarkup(createElement(TaskbarStrip,{state:source,view:createDefaultLiveView(),pending:false,error:'',onSettings:()=>{},onExit:()=>{}}));
+    for(const html of [dashboard,taskbar]){
+      expect(html).toContain('0 / 782');
+      expect(html).toContain('449 / 776');
+    }
   });
   it('keeps a selected empty folder in a clear automatic waiting state',async()=>{
     const source=state([]);source.settings.replayFolder='C:\\SYNTHETIC\\Replay';source.live!.discovery={enabled:true,folder:source.settings.replayFolder,blockedReason:null,candidateCount:8};
@@ -332,7 +349,7 @@ describe('Dense live workspace rendering',()=>{
       const source=state([stream('one','a',{sourceMode:'folder',liveActivity,lastSuccessfulReadAt:'2026-11-07T00:00:00Z'})]);
       source.live!.discovery={enabled:true,folder:'C:\\SYNTHETIC\\Replay',blockedReason:null};
       const html=await render(source,'a',{a:'masculine-1'});expect(html).toContain(`<strong>${label}</strong>`);expect(html).toContain('%80');
-      expect(html.includes('data-live-animating="true"')).toBe(liveActivity==='live');
+      expect(html).not.toContain('data-live-animating');
     }
   });
   it('renders only three initial source groups and no price fields for one thousand sources and ten thousand items',async()=>{
@@ -355,7 +372,7 @@ describe('Dense live workspace rendering',()=>{
     expect(known).toContain('≈0 Zeny');
     const unknown=await render(state([stream('one')],[farm('a',[item(603,null)])]),'a');
     expect(unknown).toContain('Fiyat bekleniyor');expect(unknown).not.toContain('≈0 Zeny');
-    expect(unknown).toContain('data-live-character-target="true">—');
+    expect(unknown).not.toContain('data-live-character-target');
   });
   it('keeps the last values visible and marks reader failure before opening source details',async()=>{
     const failed=stream('one','a',{status:'error',lastActivityAt:new Date().toISOString(),lastSuccessfulReadAt:new Date(Date.now()-120000).toISOString(),diagnostics:['SYNTHETIC internal packet 0xFFFF']},{hp:73,weightPercent:42});
@@ -381,18 +398,30 @@ describe('Dense live workspace rendering',()=>{
     const source=state([stream('one','a'),stream('two','b',{character:{key:'b',name:'Çağrı',source:'recorded',playerId:43}}),stream('three','c')]),before=JSON.stringify(source);
     const html=await render(source,null,{a:'feminine-2',b:'masculine-3'});
     expect(html).toContain('data-live-appearance="feminine-2"');expect(html).toContain('data-live-appearance="masculine-3"');expect(html).toContain('data-live-appearance="default"');
-    expect((html.match(/class="live-character-art"/g)??[])).toHaveLength(2);expect(html).toContain('Görünümler temsili');expect(JSON.stringify(source)).toBe(before);
+    expect((html.match(/class="live-character-art"/g)??[])).toHaveLength(2);expect(JSON.stringify(source)).toBe(before);
   });
-  it('animates only chosen artwork whose displayed source is readable and active',async()=>{
-    const html=await render(state([stream('one','a'),stream('two','b',{status:'paused'}),stream('three','c',{status:'error'})]),null,{a:'feminine-1',b:'feminine-1',c:'feminine-1'});
-    expect((html.match(/data-live-animating="true"/g)??[])).toHaveLength(1);expect((html.match(/data-live-animating="false"/g)??[])).toHaveLength(2);expect(html).toContain('Okuma durdu');
+  it('keeps an unpinned or unavailable hunt off both dashboard surfaces',async()=>{
+    const source=state([stream('one')]);
+    source.expansion!.targetHunt={revision:1,session:null,targets:[{monsterId:1313,monsterName:'Mobster',deathCount:4,rawObservations:4,duplicateCandidates:0,lastDeathAt:null,lastIntervalMs:null,completedIntervals:0,averageIntervalMs:null,sinceLastDeathMs:null,continuityBroken:true}],notice:''};
+    for(const pin of [null,999]){
+      const html=await render(source,'a',{},pin);
+      expect(html).not.toContain('Mobster');expect(html).not.toContain('data-target-hunt');
+    }
   });
-  it('shows a bounded selected-character loot strip with shared generic art and retained quantities',async()=>{
-    const source=state([stream('one','a'),stream('two','b')],[farm('a',[{...item(4317,100,3),itemName:'QA Card'},{...item(480001,100,2),itemName:'Costume QA Hood'},{...item(603,100,10),itemName:'Old Blue Box'},{...item(746,100,5),itemName:'Glass Bead'},...Array.from({length:10000},(_,i)=>item(1000000+i,1,1))]),farm('b',[{...item(4318,1,50),itemName:'Other Card'}])]),before=JSON.stringify(source);
-    const html=await render(source,'a');
-    expect((html.match(/data-loot-item-id=/g)??[])).toHaveLength(4);expect(html).toContain('data-loot-kind="card" data-loot-item-id="4317"');expect(html).toContain('data-loot-kind="costume" data-loot-item-id="480001"');
-    expect(html).toContain('data-loot-kind="generic" data-loot-item-id="603"');expect(html).toContain('data-loot-kind="generic" data-loot-item-id="746"');expect((html.match(/src="[^\"]*loot-generic[^\"]*"/g)??[])).toHaveLength(2);
-    expect(html).toContain('3 adet');expect(html).toContain('2 adet');expect(html).not.toContain('Other Card');expect(html).not.toContain('Üzerindeki ekipman');expect(html).not.toContain('SYNTHETIC-item-1009999');expect(JSON.stringify(source)).toBe(before);
+  it('lists four recent alerts without duplicating the selected character inventory',async()=>{
+    const notices:LiveNotification[]=Array.from({length:6},(_,index)=>({id:String(index),type:'weight',streamId:'one',character:'Archer',message:'Archer: Weight warning '+index,at:'2026-12-09T10:00:00Z'}));
+    const html=await render(state([stream('one')],[farm()]),'a',{},null,notices);
+    expect(html.match(/<time /g)).toHaveLength(4);expect(html).not.toContain('Archer: Weight');expect(html).toContain('Weight warning 3');expect(html).not.toContain('Weight warning 4');
+    expect(html).toContain('Sonraki uyarılar');expect(html).not.toContain('live-loot-strip');expect(html).toContain('Finans’ta aç');
+  });
+  it('keeps rearranged characters in order across pages, discovery and temporary absences',()=>{
+    const source=state(['a','b','c','d','e'].map(key=>stream(key,key)));
+    const rows=buildLiveWorkspaceRows(source,prefs(),null);
+    const saved=moveCharacter(['a','offline','b','c'],['a','b','c','d'],'d','a');
+    expect(saved).toEqual(['d','offline','a','b','c']);
+    const ordered=applyCharacterOrder(rows,saved);
+    expect(liveWorkspacePage(ordered,0,3).rows.map(row=>row.key)).toEqual(['d','a','b']);
+    expect(liveWorkspacePage(ordered,1,3).rows.map(row=>row.key)).toEqual(['c','e']);
   });
   it('keeps the seven-choice appearance picker cosmetic and grouped without assigning a class',async()=>{
     const {default:Picker}=await import('../src/components/LiveAppearancePicker');

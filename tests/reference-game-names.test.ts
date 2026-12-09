@@ -5,6 +5,8 @@ describe('reference names on a clean installation',()=>{
   it('provides searchable card, costume and monster names without a game directory',()=>{
     const names=new ReferenceGameNames().alertTargets(new Map(),new Map(),[],new Map());
     expect(new Map(names.items).get(4001)).toBe('Poring Card');
+    expect(new Map(names.items).get(972)).toBe('Karvodailnirol');
+    expect(new Map(names.rareItems).has(972)).toBe(false);
     expect(new Map(names.rareItems).get(4001)).toBe('card');
     expect(new Map(names.rareItems).get(5914)).toBe('costume');
     expect(new Map(names.monsters).get(1002)).toBe('Poring');

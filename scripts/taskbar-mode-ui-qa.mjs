@@ -68,7 +68,7 @@ function windowState() {
     const win = visible[0];
     const bounds = win.getBounds();
     return {
-      visibleCount: visible.length, bounds, content: win.getContentBounds(), workArea: screen.getDisplayMatching(bounds).workArea,
+      id: win.id, visibleCount: visible.length, bounds, content: win.getContentBounds(), workArea: screen.getDisplayMatching(bounds).workArea,
       contents: webContents.getAllWebContents().filter(view => view.getURL().startsWith('file:')).map(view => view.id),
       normal: win.getNormalBounds(), minimum: win.getMinimumSize(), maximized: win.isMaximized(),
       alwaysOnTop: win.isAlwaysOnTop(), resizable: win.isResizable(),
@@ -83,12 +83,12 @@ async function checkDockBounds(page) {
   do {
     state = await windowState();
     viewport = await page.evaluate(() => [innerWidth, innerHeight]);
-    if (viewport[0] === state.bounds.width && viewport[1] === state.bounds.height) break;
+    if (viewport[0] === state.content.width && viewport[1] === state.content.height) break;
     await delay(25);
   } while (Date.now() < deadline);
   const {bounds, content, workArea} = state;
-  assert.deepEqual(content, bounds, 'Av Ekibi penceresinde Windows başlık çubuğu veya dış çerçeve olmamalı.');
-  assert.deepEqual(viewport, [bounds.width, bounds.height]);
+  if (process.platform !== 'darwin') assert.deepEqual(content, bounds, 'Av Ekibi penceresinde Windows başlık çubuğu veya dış çerçeve olmamalı.');
+  assert.deepEqual(viewport, [content.width, content.height]);
   assert.ok(bounds.x >= workArea.x - 1 && bounds.y >= workArea.y - 1);
   assert.ok(bounds.x + bounds.width <= workArea.x + workArea.width + 1);
   assert.ok(bounds.y + bounds.height <= workArea.y + workArea.height + 1);
@@ -186,6 +186,7 @@ try {
   await launch.click();
   await strip.waitFor();
   const compact = await checkDockBounds(page);
+  if (process.platform === 'darwin') assert.equal(compact.id, before.id, 'macOS pencere paylaşımı aynı yerel pencereyi izlemeli.');
   assert.equal(compact.visibleCount, 1);
   assert.equal(compact.contents.length, 1);
   assert.deepEqual(compact.contents, before.contents);
@@ -365,7 +366,7 @@ try {
   await checkHeader(strip,adventureNames[0],estimates[0],21,2);
   await checkStripLayout(strip, true);
   await toggles[0].click();
-  await page.waitForFunction(height => innerHeight < height, verticalExpanded.bounds.height);
+  await page.waitForFunction(height => innerHeight < height, verticalExpanded.content.height);
   await checkHeader(strip,'Av Ekibi',teamEstimate,32,3);
   await checkDockBounds(page);
   await photograph(page, 'vertical');

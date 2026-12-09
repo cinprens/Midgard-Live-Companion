@@ -2,7 +2,9 @@
 
 **English** · [Türkçe](README.tr.md) · [Windows downloads on GitHub Releases](https://github.com/cinprens/Midgard-Live-Companion/releases)
 
-MIDGARD LIVE is an offline Windows companion for Ragnarok Zero Global on Skadi. It follows local Replay recordings and shows your characters together while you play. The compact **Hunting Party** panel tracks HP, bag weight, daily loot, Zeny and the EXP reported by each recording.
+MIDGARD LIVE is a desktop companion for macOS and Windows for Ragnarok Zero Global on Skadi. It follows local Replay recordings and shows your characters together while you play. The compact **Hunting Party** panel tracks HP, bag weight, daily loot, Zeny and the EXP reported by each recording.
+
+To run a clone on macOS or Windows, follow the source setup. [Run from source](#run-from-source)
 
 ## Get started
 
@@ -37,13 +39,15 @@ Use **Main window** or **Esc** to return to the full app. The **×** button clos
 
 In **Notification settings → Discord Integration**, save your own channel webhook and choose which events to send. Use **Send Test Notification** to check the destination. Automatic notifications are off by default. When enabled, messages include the character name and the selected event details. MIDGARD encrypts the webhook using the operating system and keeps Replay files on your computer.
 
+Enabled death, disconnection and level-up alerts are sent immediately. Verified loot and selected map changes are grouped into one team report every 3, 5, 10 or 15 minutes after the first event. Reports use each character’s item totals and available Finance prices.
+
 ## Data and offline use
 
-The Windows app processes Replays, preferences, audio and character data on your computer. It reads the game’s Replay folder without writing to it. The catalog, EXP table, interface art and built-in loot chime ship with the application. The first launch creates a local SQLite profile. Gameplay tracking and language switching work offline.
+The app processes Replays, preferences, audio and character data on your computer. It reads the game’s Replay folder without writing to it. The catalog, EXP table, interface art and built-in loot chime ship with the application. The first launch creates a local SQLite profile. Gameplay tracking and language switching work offline.
 
 | Data | Available sources |
 | --- | --- |
-| Cards, costumes and monsters | The bundled community catalog contains IDs and names for **324 cards**, **1,413 costumes** and **489 monsters**. You can search for alert targets offline on first launch. The catalog describes names and IDs. Current Skadi drops and drop rates require separate evidence. [Bundled name list](src/data/public-game-names.json) · [RagnaDex source](https://ragnadex.com/en/api/) |
+| Items and monsters | Alongside 3,108 other item names, the bundled community catalog contains IDs and names for **324 cards**, **1,413 costumes** and **489 monsters**. You can search for alert targets offline on first launch. The catalog describes names and IDs. Current Skadi drops and drop rates require separate evidence. [Bundled name list](src/data/public-game-names.json) · [RagnaDex source](https://ragnadex.com/en/api/) |
 | Names from your installation | Selecting the game’s Replay folder allows MIDGARD to read `System/iteminfo_enUS.lub` and `System/itemInfo_data.lub` from the same installation when available. Monster names can also come from the Replay or an installed `Ragnarok Calculator` catalog on the desktop. |
 | Loot and kills | Observations come from the Replay. Supported item types and costume slots help identify pickups. Unresolved names can appear as numeric IDs. |
 
@@ -59,15 +63,25 @@ If the Mobster sound is available in your installed copy of the game, MIDGARD ca
 
 ## Run from source
 
-Use Windows x64, Node.js 24 and npm. Run these commands in the project folder.
+Install Node.js 24 LTS with npm and Git. Clone the project in Terminal on macOS or PowerShell on Windows x64.
 
-```powershell
-npm.cmd ci
-npm.cmd run build
-npm.cmd start
+```sh
+git clone https://github.com/cinprens/Midgard-Live-Companion.git
+cd Midgard-Live-Companion
 ```
 
-The initial setup downloads the project dependencies and Electron. For development with live interface updates, run `npm.cmd run dev`.
+| Step | macOS Terminal | Windows PowerShell |
+| --- | --- | --- |
+| Install locked dependencies | `npm ci` | `npm.cmd ci` |
+| Build the desktop app | `npm run build` | `npm.cmd run build` |
+| Start the app | `npm start` | `npm.cmd start` |
+| Run the automated tests | `npm test` | `npm.cmd test` |
+
+The initial setup downloads dependencies and Electron for your platform. On macOS you can also open `MIDGARD-LIVE-Mac.command` in the clone. For development, use `npm run dev` on macOS or `npm.cmd run dev` on Windows. When following a Windows game from your Mac, mount the Replay share in Finder and select that folder in Live tracking.
+
+Changes to inventory, notifications, EXP tracking and display behavior are listed in the [December 9 change notes](docs/CHANGELOG-2026-12-09.md).
+
+To check installation, tests, the build and the desktop Replay view on both operating systems, select **Source build on macOS and Windows → Run workflow** in GitHub Actions.
 
 ## Test and build for Windows
 

@@ -4,7 +4,7 @@ import type { LiveTelemetry, ReplayEvent, StatusKey } from './types';
 // In particular, SP_JOBLEVEL is 55; 12 is SP_SKILLPOINT. 0x0b1b is
 // ZC_NOTIFY_ACTORINIT (2 bytes), never a 64-bit status packet.
 const PARAMETERS = new Map<number, StatusKey>([
-  [1, 'baseExp'], [2, 'jobExp'], [5, 'hp'], [6, 'maxHp'], [11, 'baseLevel'],
+  [1, 'baseExp'], [2, 'jobExp'], [5, 'hp'], [6, 'maxHp'], [7, 'sp'], [8, 'maxSp'], [11, 'baseLevel'],
   [22, 'nextBaseExp'], [23, 'nextJobExp'], [24, 'weight'], [25, 'maxWeight'], [55, 'jobLevel'],
 ]);
 export const TELEMETRY_PACKET_IDS = new Set([0x00b0, 0x00b1, 0x0acb, 0x07f6, 0x0acc]);
@@ -96,7 +96,7 @@ export function decodeTelemetry(data: Uint8Array): DecodedTelemetry | null {
 }
 
 export function emptyLiveTelemetry(): LiveTelemetry {
-  return { hp: null, maxHp: null, weight: null, maxWeight: null, weightPercent: null,
+  return { hp: null, maxHp: null, sp: null, maxSp: null, weight: null, maxWeight: null, weightPercent: null,
     zenyBalance: null, zenyReceived: null,
     baseLevel: null, jobLevel: null, recordingStartJobLevel: null, jobClassId: null, jobTrack: null, jobTrackSource: null, timedExp: {}, currentBaseExp: null, currentJobExp: null,
     nextBaseExp: null, nextJobExp: null, lastBaseExpGain: null, lastJobExpGain: null,
@@ -107,6 +107,28 @@ const expTracks = new Map<StatusKey, 'base' | 'job'>([
   ['baseExp', 'base'], ['nextBaseExp', 'base'], ['baseLevel', 'base'],
   ['jobExp', 'job'], ['nextJobExp', 'job'], ['jobLevel', 'job'],
 ]);
+
+function recordLevelChange(telemetry: LiveTelemetry, track: 'base' | 'job', previous: number | null, level: number, event: ReplayEvent) {
+  if (level === previous) return;
+  const run = telemetry.levelRuns?.[track];
+  const last = run?.transitions.at(-1);
+  const atMs = event.timestamp;
+  const consecutive = previous !== null && previous > 0 && level === previous + 1;
+  if (event.confidence !== 'certain' || event.rawData?.timed !== true || !consecutive ||
+      !Number.isSafeInteger(atMs) || atMs < 0 || (last && (atMs < last.atMs || previous !== last.level))) {
+    telemetry.levelRuns = {...telemetry.levelRuns, [track]: {fromRecordingStart:false, transitions:[]}};
+    return;
+  }
+  // Keep memory bounded even for malformed recordings. A truncated run loses its opening balance.
+  const prior = run?.transitions ?? [];
+  const previousRequired = telemetry.timedExp?.[track]?.required;
+  const recordedAwards = track === 'base' ? telemetry.baseExpGained : telemetry.jobExpGained;
+  const point = {level, atMs, previousRequired, recordedAwards};
+  telemetry.levelRuns = {...telemetry.levelRuns, [track]: {
+    fromRecordingStart: prior.length < 128 && (run?.fromRecordingStart ?? telemetry.recordingStartExp?.[track]?.level === previous),
+    transitions: [...prior.slice(-127), point],
+  }};
+}
 
 /** Apply the same wallet baselines and status updates in the full and streaming parsers. */
 export function applyLiveStatus(telemetry: LiveTelemetry, event: ReplayEvent, overflow: Set<'base' | 'job' | 'zeny'>, annotateWallet=false): void {
@@ -130,6 +152,7 @@ export function applyLiveStatus(telemetry: LiveTelemetry, event: ReplayEvent, ov
     if (statusKey === 'baseLevel' || statusKey === 'jobLevel') {
       // A balance or threshold sent before a level change cannot be safely assigned to the new level.
       const level = telemetry[statusKey];
+      recordLevelChange(telemetry, track, level, amount, event);
       if (level !== amount && (previous || level !== null && amount < level)) {
         const reset = previous?.reset || level !== null && amount < level;
         telemetry.timedExp = {...telemetry.timedExp, [track]: reset ? {reset: true} : {}};

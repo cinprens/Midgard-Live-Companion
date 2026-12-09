@@ -171,7 +171,7 @@ export default function FinancePanel({state,onPrice,alertBusy,itemAlertActive,on
         <p className="finance-detail-note"><Info size={13}/>Gizlemek toplamı değiştirmez.</p>
       </aside>}
     </div>
-    <p className="finance-disclaimer"><Info size={14}/>{daily?'Günlük kazanımlar güncel ortak fiyatlarla değerlenir; geçmiş satış geliri değildir.':'Tahmini çanta değeri; gerçekleşmiş satış geliri değildir.'} <span>Replay, yeni kazanımları karakterin ağırlık artışından veya alıcısını bildiren parti kaydından doğrular.</span></p>
+    <p className="finance-disclaimer"><Info size={14}/>{daily?'Günlük kazanımlar güncel ortak fiyatlarla değerlenir; geçmiş satış geliri değildir.':'Ganimet defteri, kaydedilen girişleri güncel ortak fiyatlarla değerler.'} <span>Replay, yeni kazanımları karakterin ağırlık artışından veya alıcısını bildiren parti kaydından doğrular.</span></p>
   </div>;
 }
 

@@ -11,6 +11,8 @@ const knownClock="s.time_basis='replay-start' AND typeof(s.anchor_ms) IN ('integ
 
 /** Read-only calendar projections: processing timestamps never establish an actual hunt date. */
 export class KillDailyStore {
+  private localNames=new Map<number,string>();
+  setLocalMonsterNames(names:Map<number,string>):void{this.localNames=new Map(names);}
   constructor(private db:DatabaseSync,private options:{ownDamageOnly?:boolean}={}){}
   read(value:unknown):KillDailyState {
     if(!plain(value)||Object.keys(value).some(key=>!['date','characterKey'].includes(key))||!isKillDailySelectableDate(value.date))throw new Error('Günlük av sorgusu veya tarihi geçersiz.');
@@ -28,7 +30,7 @@ export class KillDailyStore {
     const spans=this.db.prepare(`SELECT s.recording_key,MAX(i.start_ms,?) start,MIN(i.end_ms,?) end FROM kill_count_sessions s JOIN kill_count_intervals i ON i.session_id=s.id WHERE ${knownClock} AND i.start_ms<? AND i.end_ms>? AND i.end_ms>i.start_ms ${characterKey?'AND s.character_key=?':''}`).all(...intervalArgs).map(row=>({recordingKey:String(row.recording_key),start:Number(row.start),end:Number(row.end)}));
     const undated=this.db.prepare(`SELECT COALESCE(SUM(t.observed),0) count FROM ${this.options.ownDamageOnly?'kill_own_damage_totals':'kill_count_totals'} t JOIN kill_count_sessions s ON s.recording_key=t.recording_key WHERE NOT (${knownClock}) ${characterKey?'AND s.character_key=?':''}`).get(...(characterKey?[characterKey]:[]))!;
     const groups=new Map<number,Row[]>();for(const row of selected){const id=Number(row.monster_id),group=groups.get(id)??[];group.push(row);groups.set(id,group);}
-    const monsters:KillCountMonster[]=[...groups].map(([monsterId,own])=>({monsterId,monsterName:String(own.find(row=>row.name)?.name??`Canavar #${monsterId}`),lastKilledAt:new Date(own.reduce((last,row)=>Math.max(last,Number(row.last_ms)),-Infinity)).toISOString(),totals:this.totals(own,spans)}));
+    const monsters:KillCountMonster[]=[...groups].map(([monsterId,own])=>({monsterId,monsterName:String(this.localNames.get(monsterId)??own.find(row=>row.name)?.name??`Canavar #${monsterId}`),lastKilledAt:new Date(own.reduce((last,row)=>Math.max(last,Number(row.last_ms)),-Infinity)).toISOString(),totals:this.totals(own,spans)}));
     return{countBasis:this.options.ownDamageOnly?'own-damage':'observed-deaths',date,timeZone:KILL_DAILY_TIME_ZONE,days,totals:this.totals(selected,spans),monsters,undatedDeaths:Number(undated.count),notice:(this.options.ownDamageOnly?'Yalnız kendi hasarına göre tahmini kesimler. ':'')+'Günler Türkiye saatine göre, başlangıç saati bilinen Replay kayıtlarından hesaplanır. Tarihi bilinmeyen gözlemler genel toplamda korunur. Kayıtlar arasında tekrar olabilir.'};
   }
   private totals(rows:Row[],spans:Span[]):KillCountTotals {

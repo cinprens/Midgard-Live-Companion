@@ -18,7 +18,7 @@ export async function seedLiveAdventure(output,{experience=false,openStream=fals
   await mkdir(profile,{recursive:true});await mkdir(sourceDirectory,{recursive:true});
   const files=adventureNames.map((_,index)=>path.join(sourceDirectory,`SYNTHETIC-adventure-${index+1}.rrf`));
   // The snapshot-only scenario has no later balance or threshold packets.
-  const bag=bagBaseline().filter(packet=>!startingExp || packet.readUInt16LE(0)!==0x00b0 || ![1,2,22,23].includes(packet.readUInt16LE(2)));
+  const bag=bagBaseline().filter(packet=>!startingExp || packet.readUInt16LE(0)!==0x00b0 || ![1,2,11,22,23,55].includes(packet.readUInt16LE(2)));
   const entries=adventureNames.map((_,index)=>[
     ...timed(0,[...bag,...(experience?[status(11,10),status(55,5)]:[]),status(24,[12500,17000,62600][index]),status(6,5000),status(5,[4935,4840,4405][index])]),
     ...timed(10000,mobDeath(1000,1313,'Mobster',adventurePlayers[index])),

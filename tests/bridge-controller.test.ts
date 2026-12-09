@@ -31,6 +31,27 @@ afterEach(async()=>{await Promise.all(controllers.splice(0).map(value=>value.clo
 afterAll(async()=>{for(const dir of directories){const absolute=path.resolve(dir);if(!absolute.startsWith(qa+path.sep))throw Error('Controller test cleanup outside .qa refused.');await rm(absolute,{recursive:true,force:true});}});
 
 describe('native incremental bridge controller',()=>{
+ it('publishes a single current weight and SP pair per read and keeps it through pause and catch-up',async()=>{
+  const status=(index:number,key:number,value:number)=>{
+   const data=new Uint8Array(8),view=new DataView(data.buffer);
+   view.setUint16(0,0xb0,true);view.setUint16(2,key,true);view.setUint32(4,value,true);
+   return packetFrame(data,index);
+  };
+  const initial=[status(1,24,100),status(2,25,1000),status(3,7,200),status(4,8,800)];
+  const history=Array.from({length:22000},(_,i)=>frame(i+5));
+  const end=[status(22005,24,700),status(22006,7,0)];
+  const file=await source(concat([replay(0),...initial,...history,...end,new Uint8Array(580)]));
+  const seen:{weight?:number|null;sp?:number|null}[]=[];
+  const live=controller({onSnapshot:()=>{const t=live.snapshot().streams[0]?.summary?.liveTelemetry;seen.push({weight:t?.weight,sp:t?.sp});}});
+  await live.addFiles([file]);await live.waitForIdle();
+  expect(seen.length).toBeGreaterThan(2);
+  expect(seen.every(t=>t.weight===undefined && t.sp===undefined)).toBe(true);
+  const ready=live.snapshot().streams[0];
+  expect(ready.summary?.liveTelemetry).toMatchObject({weight:700,maxWeight:1000,sp:0,maxSp:800});
+  seen.length=0;await live.control(ready.id,'pause');await live.control(ready.id,'resume');await live.waitForIdle();
+  expect(seen.length).toBeGreaterThan(2);
+  expect(seen.every(t=>t.weight===700 && t.sp===0)).toBe(true);
+ });
  it('stamps only acknowledged completed packet progress across idle, resume, zero-time unknown and partial-tail reads',async()=>{
   const file=await source(replay(20)),entered=latch(),gate=latch();let now=Date.now()+10000,first=true;
   const live=controller({clock:()=>now,onSnapshot:async()=>{if(first){first=false;entered.release();await gate.promise;}}});

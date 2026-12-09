@@ -279,6 +279,10 @@ export class ExpansionStore {
     state.revision=Number(this.db.prepare("SELECT value FROM finance_metadata WHERE key='revision'").get()?.value??0);return state;
   }
   financeState():FinanceState{return this.financeCache;}
+  farmPriceMap():Map<number,number|null>{
+    const rows=this.db.prepare('SELECT item_id,unit_price FROM autofarm_prices WHERE unit_price IS NOT NULL').all();
+    return new Map(rows.map(row=>[Number(row.item_id),Number(row.unit_price)]));
+  }
   getSetting(key:string):unknown{const row=this.db.prepare('SELECT value_json FROM expansion_settings WHERE key=?').get(key);return row?JSON.parse(String(row.value_json)):undefined;}
   setSetting(key:string,value:unknown):void{const serialized=JSON.stringify(value);if(key.length>100||serialized===undefined||serialized.length>1024*1024)throw new Error('Ayar boyutu geçersiz.');this.db.prepare('INSERT INTO expansion_settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json').run(key,serialized);}
   financeCommand(command:FinanceCommand):FinanceState{
@@ -329,14 +333,17 @@ export class ExpansionStore {
     const sources=this.db.prepare('SELECT * FROM database_sources ORDER BY name,id').all().map(row=>this.source(row));return this.overviewCache={counts,sources,versions:Number(this.db.prepare('SELECT COUNT(*) count FROM database_versions').get()!.count),licenseNotice:LICENSE_NOTICE};
   }
   private source(row:Record<string,unknown>):CatalogSource{return{id:String(row.id),name:String(row.name),url:String(row.url),license:String(row.license),version:String(row.version),updatedAt:String(row.updated_at),permission:row.permission as CatalogSource['permission']};}
+  importedReplayNames(){
+    const read=(sql:string)=>new Map(this.db.prepare(sql).all().map(row=>[Number(row.id),String(row.name)]));
+    return {
+      items:read('SELECT item_id AS id,name FROM item_database ORDER BY rowid'),
+      monsters:read('SELECT monster_id AS id,name FROM monster_database ORDER BY rowid'),
+    };
+  }
   catalogItemNames():{itemId:number;name:string;category:string|null}[]{
     const rows=this.db.prepare(`SELECT item_id,name,lower(trim(category)) kind
       FROM item_database WHERE rowid IN (SELECT MAX(rowid) FROM item_database GROUP BY item_id) ORDER BY item_id`).all();
     return rows.map(row=>({itemId:Number(row.item_id),name:String(row.name),category:row.kind===null?null:String(row.kind)}));
-  }
-  catalogMonsterNames():Map<number,string>{
-    const rows=this.db.prepare('SELECT monster_id,name FROM monster_database WHERE rowid IN (SELECT MAX(rowid) FROM monster_database GROUP BY monster_id)').all();
-    return new Map(rows.map(row=>[Number(row.monster_id),String(row.name)]));
   }
   searchCatalog(input:CatalogSearch):CatalogPage{
     if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(key=>!['kind','text','after','limit'].includes(key)))throw new Error('Katalog araması geçersiz.');

@@ -1,6 +1,7 @@
 import {open} from 'node:fs/promises';
 
 export interface LocalNameSnapshot {
+  items?: Map<number,string>;
   cards: Map<number,string>;
   costumes: Map<number,string>;
   monsters: Map<number,string>;
@@ -46,6 +47,11 @@ export async function loadLocalNameSnapshot(file: string): Promise<LocalNameSnap
     if (!data || typeof data !== 'object' || !('cards' in data) || !('costumes' in data) || !('monsters' in data)) return empty();
     const cards = readGroup(data.cards), costumes = readGroup(data.costumes), monsters = readGroup(data.monsters);
     for (const id of cards.keys()) if (costumes.has(id)) return empty();
+    if ('items' in data) {
+      const items = readGroup(data.items);
+      for (const id of items.keys()) if (cards.has(id) || costumes.has(id)) return empty();
+      return {items,cards,costumes,monsters};
+    }
     return {cards,costumes,monsters};
   } catch { return empty(); }
   finally { await handle?.close(); }

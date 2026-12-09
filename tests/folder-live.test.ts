@@ -2,6 +2,8 @@ import {afterAll,afterEach,beforeAll,describe,expect,it} from 'vitest';
 import {appendFile,copyFile,mkdir,mkdtemp,readFile,rename,rm,symlink,utimes,writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {build} from 'esbuild';
+import {DatabaseSync} from 'node:sqlite';
+import {COMPACT_FARM_SCHEMA,CompactAutoFarmStore} from '../electron/compact-farm-store';
 import {LiveController,type LiveControllerOptions,type StableSnapshotMeta} from '../electron/live/controller';
 import type {ParsedReplay} from '../src/parser/types';
 
@@ -27,6 +29,55 @@ afterEach(async()=>{await Promise.all(controllers.splice(0).map(live=>live.close
 afterAll(async()=>{for(const folder of directories){if(!path.resolve(folder).startsWith(qa+path.sep))throw Error('Unsafe fixture path');await rm(folder,{recursive:true,force:true});}});
 
 describe('folder selection follows advancing recordings rather than old files',()=>{
+  it.each([{budget:36,resident:1},{budget:192,resident:3}])('keeps three weights and delayed pickups independent with $resident resident reader(s)',async({budget,resident})=>{
+    const folder=await directory(),names=['Alpha','Beta','Gamma'];
+    const files=names.map(name=>path.join(folder,name+'.rrf'));
+    const db=new DatabaseSync(':memory:');db.exec(COMPACT_FARM_SCHEMA);
+    const farm=new CompactAutoFarmStore(db);
+    const history:number[][]=[[],[],[]];
+    const live=controller({limits:{maxWorkers:1,memoryBudgetBytes:budget*1024*1024,settleMs:1000000},
+      onSnapshot:(parsed,meta)=>{
+        const name=parsed.summary.characterName!,owner={key:name,name,source:'recorded' as const,playerId:parsed.summary.playerId};
+        if(parsed.summary.liveTelemetry?.weight!=null)history[names.indexOf(name)].push(parsed.summary.liveTelemetry.weight);
+        farm.observe(parsed,{...meta,recordingId:name,bootstrap:meta.initial},owner);
+      }});
+    const packet=(index:number,time:number,data:Uint8Array)=>{
+      const head=bytes(10);view(head).setInt32(0,index,true);view(head).setInt32(4,time,true);
+      view(head).setUint16(8,data.length,true);return concat([head,encrypt(data)]);
+    };
+    const stat=(key:number,amount:number)=>{
+      const data=bytes(8);view(data).setUint16(0,0x00b0,true);view(data).setUint16(2,key,true);
+      view(data).setUint32(4,amount,true);return data;
+    };
+    const update=async(make:(i:number)=>Uint8Array)=>{
+      await Promise.all(files.map((file,i)=>appendFile(file,make(i))));await refresh(live);
+    };
+    try {
+      // Two different characters even share an account ID, and every bag uses the same slot and item.
+      await Promise.all(files.map((file,i)=>writeFile(file,replay(1,i===2?43:42,names[i]))));
+      await live.addFolder(folder,{discover:true});
+      await update(i=>concat([packet(2,200,new Uint8Array([8,11,5,0,0])),packet(3,300,new Uint8Array([11,11,0,0])),
+        packet(4,400,stat(25,2000+i*1000)),packet(5,500,stat(24,100+i*100))]));
+      await update(i=>{
+        const ack=bytes(70);view(ack).setUint16(0,0x0b41,true);view(ack).setUint16(2,2,true);
+        view(ack).setUint16(4,i+1,true);view(ack).setUint32(6,972,true);
+        return packet(6,600,ack);
+      });
+      await update(i=>concat([packet(7,700,stat(24,110+i*110)),packet(8,1200,stat(5,800))]));
+      await refresh(live);
+      expect((live as unknown as {bridge:{residentSessions:number}}).bridge.residentSessions).toBe(resident);
+      const totals=farm.snapshot();
+      expect(totals.totals.quantity).toBe(6);
+      for(const [i,name] of names.entries()){
+        expect(new Set(history[i])).toEqual(new Set([100+i*100,110+i*110]));
+        expect(history[i]).toEqual([...history[i]].sort((a,b)=>a-b));
+        const stream=live.snapshot().streams.find(value=>value.summary?.characterName===name)!;
+        expect(stream).toMatchObject({liveActivity:'live',summary:{liveTelemetry:{weight:110+i*110,maxWeight:2000+i*1000}}});
+        expect(totals.characters.find(character=>character.characterKey===name)?.items).toMatchObject([{itemId:972,quantity:i+1}]);
+        expect(farm.lastLootFor(stream.id,name)).toEqual({itemId:972,quantity:i+1});
+      }
+    } finally {await live.close();farm.close();db.close();}
+  });
   it('refreshes the EXP archive after replacing a file without changing the folder count', async()=>{
     const folder=await directory(), file=path.join(folder,'first.rrf'), replacement=path.join(folder,'second.rrf');
     await writeFile(file,replay());
@@ -76,10 +127,10 @@ describe('folder selection follows advancing recordings rather than old files',(
   });
   it('rebaselines truncation, replacement and rename without attributing their old packets to live progress',async()=>{
     const folder=await directory(),file=path.join(folder,'source.rrf'),received:StableSnapshotMeta[]=[],live=controller({onSnapshot:(_parsed,meta)=>{received.push(meta);}});await writeFile(file,replay());await live.addFolder(folder,{discover:true});await appendFile(file,frame(3));await refresh(live);await appendFile(file,frame(4));await refresh(live);
-    await writeFile(file,replay(1));received.length=0;await refresh(live);expect(received).toEqual([]);expect(live.snapshot().streams[0].liveActivity).toBe('waiting');
+    await writeFile(file,replay(1));received.length=0;await refresh(live);expect(received).toEqual([]);expect(live.snapshot().streams[0]).toMatchObject({liveActivity:'waiting',summary:null,packetCount:0});
     await appendFile(file,frame(2));await refresh(live);expect(received.some(meta=>meta.recordingReset&&meta.initial)).toBe(true);expect(live.snapshot().streams[0].liveActivity).toBe('waiting');
     await appendFile(file,frame(3));await refresh(live);expect(live.snapshot().streams[0].liveActivity).toBe('live');
-    const replacement=path.join(folder,'replace.tmp');await writeFile(replacement,replay(7,99,'Beta'));await rename(file,path.join(folder,'previous.tmp'));await rename(replacement,file);received.length=0;await refresh(live);expect(received).toEqual([]);expect(live.snapshot().streams[0].liveActivity).toBe('waiting');
+    const replacement=path.join(folder,'replace.tmp');await writeFile(replacement,replay(7,99,'Beta'));await rename(file,path.join(folder,'previous.tmp'));await rename(replacement,file);received.length=0;await refresh(live);expect(received).toEqual([]);expect(live.snapshot().streams[0]).toMatchObject({liveActivity:'waiting',summary:null,packetCount:0});
     await appendFile(file,frame(8));await refresh(live);expect(live.snapshot().streams[0].summary?.playerId).toBe(99);expect(live.snapshot().streams[0].liveActivity).toBe('waiting');
     const renamed=path.join(folder,'renamed.rrf');await rename(file,renamed);await refresh(live);expect(live.snapshot().streams.some(stream=>stream.sourcePath===renamed)).toBe(false);expect(live.snapshot().discovery.candidateCount).toBe(1);
   });

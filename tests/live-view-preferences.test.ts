@@ -23,11 +23,11 @@ describe('live view document validation',()=>{
     expect(source.favoriteKeys).toEqual(['player:Çağrı','player:ÇAĞRI']);
     expect(saved).toMatchObject({...source,favoriteKeys:['player:Çağrı','player:ÇAĞRI','player:İpek']});
     const first=defaults();first.favoriteKeys.push('a');expect(defaults().favoriteKeys).toEqual([]);
-    expect(defaults()).toEqual({version:1,favoriteKeys:[],characterKey:null,sourcePath:null,filter:'all',onlyAttention:false,appearanceByCharacter:{}});
+    expect(defaults()).toEqual({version:1,favoriteKeys:[],characterOrder:[],characterKey:null,sourcePath:null,filter:'all',onlyAttention:false,appearanceByCharacter:{}});
     expect(validateLiveView(Object.assign(Object.create(null),source))).toEqual(source);
   });
   it.each([
-    {version:2},{favoriteKeys:['a','a']},{favoriteKeys:[null]},{favoriteKeys:[42]},
+    {version:2},{characterOrder:null},{characterOrder:['a','a']},{characterOrder:['stream:one']},{characterOrder:['unassigned:one']},{favoriteKeys:['a','a']},{favoriteKeys:[null]},{favoriteKeys:[42]},
     {favoriteKeys:['']},{favoriteKeys:['   ']},{favoriteKeys:['a\0b']},{favoriteKeys:['a\u0085b']},
     {favoriteKeys:['a'.repeat(513)]},{favoriteKeys:Array(1)},
     {characterKey:''},{characterKey:'\t'},{characterKey:'c'.repeat(513)},
@@ -56,8 +56,18 @@ describe('live view document validation',()=>{
   it('reads the legacy six-field document without writing defaults over prior selections',()=>{
     const legacy={version:1,favoriteKeys:['recorded:1:Çağrı'],characterKey:'recorded:1:Çağrı',sourcePath:'C:\\Replay\\Çağrı.rrf',filter:'favorites',onlyAttention:true};
     const setSetting=vi.fn(),settings=new LiveViewSettings({getSetting:()=>legacy,setSetting});
-    expect(settings.get()).toEqual({...legacy,appearanceByCharacter:{}});
+    expect(settings.get()).toEqual({...legacy,appearanceByCharacter:{},characterOrder:[]});
     expect(setSetting).not.toHaveBeenCalled();expect(Object.keys(legacy)).toHaveLength(6);
+  });
+  it('reads existing appearance settings and persists independent order through a settings reload',async()=>{
+    const {characterOrder,...legacy}={...defaults(),appearanceByCharacter:{a:'masculine-1' as const},favoriteKeys:['b']};
+    let stored:unknown=legacy;
+    const storage={getSetting:()=>stored,setSetting:(_key:string,value:unknown)=>{stored=value;}};
+    const settings=new LiveViewSettings(storage);
+    expect(settings.get()).toEqual({...legacy,characterOrder:[]});
+    const order=['b','a'],save=settings.set({...settings.get(),characterOrder:order});
+    order.reverse();settings.flush();await save;
+    expect(new LiveViewSettings(storage).get()).toEqual({...legacy,characterOrder:['b','a']});
   });
   it('keeps seven explicit cosmetic choices independent by character identity and returns a neutral unchosen default',()=>{
     expect(LIVE_APPEARANCES.filter(value=>value.presentation==='feminine')).toHaveLength(4);

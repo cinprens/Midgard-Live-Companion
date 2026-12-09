@@ -40,6 +40,8 @@ async function exercise(profile, file, updated, secondRun) {
   if(!secondRun){
     assert.deepEqual(await settings().then(s=>[s.enabled,s.hasWebhook]),[false,false]);
     await until(()=>evaluate(()=>document.querySelector('.discord-settings input[type=password]')?.disabled===false),'Settings unavailable');
+    const intervals=await evaluate(()=>[...document.querySelectorAll('.discord-settings select option')].map(o=>o.textContent));
+    assert.deepEqual(intervals,['3 dakika','5 dakika','10 dakika','15 dakika']);
     await evaluate(url=>{
       const input=document.querySelector('.discord-settings input[type=password]');
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,url);
@@ -62,7 +64,7 @@ async function exercise(profile, file, updated, secondRun) {
   } else {
     const s=await settings();
     assert.ok(s.enabled&&s.hasWebhook&&s.kinds.death&&!s.kinds['base-level']);
-    assert.deepEqual(Object.keys(s).sort(),['enabled','hasWebhook','kinds']);
+    assert.deepEqual(Object.keys(s).sort(),['digestMinutes','enabled','hasWebhook','itemRules','kinds']);
     assert.equal((await messages()).length,2);
     await click('Test Bildirimi Gönder','.discord-settings');
     await until(async()=>(await messages()).length===3,'Restored webhook failed');

@@ -28,6 +28,13 @@ function sessionNumber(id: number, value: number | bigint, width = 4) {
 const ownerAndLevels = [sessionNumber(1010, 42), sessionNumber(1016, 65), sessionNumber(1019, 64)];
 
 describe('source-defined self status and EXP telemetry', () => {
+  it('keeps SP, maximum SP and skill points distinct, including an empty SP bar', () => {
+    expect(decodeTelemetry(status(7,0))).toMatchObject({statusKey:'sp',amount:0});
+    expect(decodeTelemetry(status(8,782))).toMatchObject({statusKey:'maxSp',amount:782});
+    expect(decodeTelemetry(status(12,5))).toBeNull();
+    expect(summarizeLiveTelemetry([])).toMatchObject({sp:null,maxSp:null});
+    expect(summarizeLiveTelemetry([event('sp',{statusKey:'sp',amount:0})])).toMatchObject({sp:0,maxSp:null});
+  });
   it('clears unlevelled EXP balances when the first level arrives and excludes cached or unattributed readings', () => {
     const reading = (id: string, extra: Partial<ReplayEvent>) => event(id,{actorId:42,attribution:'personal',rawData:{source:'self-parameter-update',timed:true},...extra});
     const events = [reading('absolute',{statusKey:'baseExp',amount:100}),reading('first-level',{statusKey:'baseLevel',amount:12}),

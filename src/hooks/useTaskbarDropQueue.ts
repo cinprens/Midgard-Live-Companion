@@ -21,7 +21,7 @@ export class TaskbarDropQueue {
   setActive(active: boolean) {
     this.active = active;
     if (!active) {
-      // Let sounds already in the queue finish in order when the player leaves the strip.
+      // Other pages keep playing pending sounds without showing old scenes on return.
       for (const drop of this.pending) { drop.visible = false; this.audioOnly.push(drop); }
       this.pending = [];
       this.show(null);
@@ -54,6 +54,12 @@ export class TaskbarDropQueue {
     if (this.current?.event === event && this.current.visible) this.startCurrent();
   }
 
+  dismiss = (event: TaskbarScene) => {
+    if (this.current?.event !== event || !this.current.visible) return;
+    clearTimeout(this.timer);
+    this.advance();
+  };
+
   private startCurrent() {
     if (!this.current || this.timer !== undefined) return;
     this.timer = setTimeout(() => this.advance(), this.current.seconds * 1000);
@@ -76,5 +82,5 @@ export function useTaskbarDropQueue(active: boolean) {
   useLayoutEffect(() => { queue.setActive(active); }, [active, queue]);
   useLayoutEffect(() => { if (active && current) queue.presented(current); }, [active, current, queue]);
   useLayoutEffect(() => () => queue.dispose(), [queue]);
-  return { current, enqueue: queue.enqueue };
+  return { current, enqueue: queue.enqueue, dismiss: queue.dismiss };
 }

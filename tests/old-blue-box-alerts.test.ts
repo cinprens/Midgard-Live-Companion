@@ -1,16 +1,17 @@
+import {BagNotificationFixture} from './bag-notification-fixture';
 import { describe, expect, it } from 'vitest';
-import { OLD_BLUE_BOX_ITEM_ID, NotificationEngine, createDefaultAlertPreferences, validateAlertPreferences } from '../src/domain/notifications';
+import { OLD_BLUE_BOX_ITEM_ID, createDefaultAlertPreferences, validateAlertPreferences } from '../src/domain/notifications';
 import type { NotificationEvent, NotificationSnapshot } from '../src/domain/notifications';
 
 const verifiedRaw = (timestamp:number,owner=42) => ({result:0,inventoryAction:'incoming',parserProof:'source-defined-add-delta',quantitySemantics:'added-delta',inventoryBaseline:false,inventorySource:'unknown',inventoryWeightProof:{kind:'own-weight-increase',ownerActorId:owner,before:60000,after:60010,receiptTimestamp:timestamp,weightTimestamp:timestamp+500,confirmedAt:timestamp+500,scope:'receipt-batch'}});
 const box = (timestamp: number, amount = 1, patch: Partial<NotificationEvent> = {}): NotificationEvent => ({
   timestamp, eventType: 'item-obtained', itemId: 603, actorId: 42, amount,
-  confidence: 'certain', rawData: verifiedRaw(timestamp), ...patch,
+  confidence: 'certain', rawData: {...verifiedRaw(timestamp),slot:5,beforeAmount:5,bagAmountAfter:5+amount}, ...patch,
 });
 const snapshot = (events: readonly NotificationEvent[], patch: Partial<NotificationSnapshot> = {}): NotificationSnapshot => ({
   streamId: 'box-a', recordingId: 'recording-a', character: 'QA Old Blue Box', playerId: 42, events, ...patch,
 });
-const engine = () => new NotificationEngine(validateAlertPreferences({ selectedCardIds: [4317, 603] }));
+const engine = () => new BagNotificationFixture(validateAlertPreferences({ selectedCardIds: [4317, 603] }));
 
 describe('dedicated Old Blue Box inventory notification', () => {
   it('enables the confirmed item 603 by default while leaving Glass Bead disabled', () => {
@@ -29,7 +30,7 @@ describe('dedicated Old Blue Box inventory notification', () => {
       expect.objectContaining({ type: 'old-blue-box', itemId: 603, amount: 5 }),
       expect.objectContaining({ type: 'card', itemId: 4317, amount: 1 }),
     ]));
-    expect(alerts.find(alert => alert.type === 'old-blue-box')?.message).toContain('Old Blue Box çantaya geldi (5 adet). Kaynağı doğrulanmadı.');
+    expect(alerts.find(alert => alert.type === 'old-blue-box')?.message).toContain('Old Blue Box çantaya geldi (5 adet).');
     expect(value.observe(snapshot(events))).toEqual([]);
   });
 
@@ -44,9 +45,9 @@ describe('dedicated Old Blue Box inventory notification', () => {
   });
 
   it('counts distinct same-timestamp packets once and never replays a shortened tail', () => {
-    const value = engine(); value.observe(snapshot([box(100)]));
+    const value = engine(); value.observe(snapshot([]));
     const events = [box(100), box(100), box(100)];
-    expect(value.observe(snapshot(events))[0]?.amount).toBe(2);
+    expect(value.observe(snapshot(events))[0]?.amount).toBe(3);
     expect(value.observe(snapshot([box(100)]))).toEqual([]);
     expect(value.observe(snapshot(events))).toEqual([]);
     expect(value.observe(snapshot([...events, box(200)]))[0]?.amount).toBe(1);
@@ -59,7 +60,7 @@ describe('dedicated Old Blue Box inventory notification', () => {
     expect(value.observe(snapshot([box(1)], { reset: true }))).toEqual([]);
     expect(value.observe(snapshot([box(1), box(2)], { recordingId: 'new-recording' }))).toEqual([]);
     expect(value.observe(snapshot([box(1), box(2), box(3)], { recordingId: 'new-recording' }))).toHaveLength(1);
-    const restarted = new NotificationEngine(value.getPreferences());
+    const restarted = new BagNotificationFixture(value.getPreferences());
     expect(restarted.observe(snapshot([box(1), box(2), box(3)]))).toEqual([]);
     expect(restarted.observe(snapshot([box(1), box(2), box(3), box(4)]))).toHaveLength(1);
   });
@@ -76,7 +77,7 @@ describe('dedicated Old Blue Box inventory notification', () => {
 
   it('keeps visual box events in mute mode without changing existing preferences', () => {
     const prefs = validateAlertPreferences({ muted: true, volume: 31, weightThreshold: 67, selectedCardIds: [4317] });
-    const value = new NotificationEngine(prefs); value.observe(snapshot([]));
+    const value = new BagNotificationFixture(prefs); value.observe(snapshot([]));
     expect(value.observe(snapshot([box(1)]))[0]?.type).toBe('old-blue-box');
     expect(value.getPreferences()).toMatchObject({ muted: true, volume: 31, weightThreshold: 67, selectedCardIds: [4317] });
   });
@@ -84,14 +85,14 @@ describe('dedicated Old Blue Box inventory notification', () => {
   it('preserves an explicit saved box preference and keeps independent stream baselines', () => {
     const prefs = validateAlertPreferences({ enabled: { 'old-blue-box': false }, selectedCardIds: [4317], volume: 24 });
     expect(validateAlertPreferences(prefs).enabled['old-blue-box']).toBe(false);
-    const value = engine(); value.observe(snapshot([])); value.observe(snapshot([], { streamId: 'box-b' }));
+    const value = engine(); value.observe(snapshot([])); value.observe(snapshot([], { streamId: 'box-b',character:'Other character' }));
     expect(value.observe(snapshot([box(1)]))[0]?.streamId).toBe('box-a');
-    expect(value.observe(snapshot([box(1)], { streamId: 'box-b' }))[0]?.streamId).toBe('box-b');
+    expect(value.observe(snapshot([box(1)], { streamId: 'box-b',character:'Other character' }))[0]?.streamId).toBe('box-b');
     expect(value.observe(snapshot([box(1)]))).toEqual([]);
   });
 
   it('retains distinct card, bead and box alerts ahead of less urgent events in a bounded burst', () => {
-    const value = new NotificationEngine(validateAlertPreferences({ selectedCardIds: [4317], enabled: { 'glass-bead': true } }), { maxNotificationsPerSnapshot: 3 });
+    const value = new BagNotificationFixture(validateAlertPreferences({ selectedCardIds: [4317], enabled: { 'glass-bead': true } }), { maxNotificationsPerSnapshot: 3 });
     value.observe(snapshot([]));
     const deaths = Array.from({ length: 20 }, (_, index) => ({ eventType: 'player-death', timestamp: index + 1, targetId: 42 }));
     const alerts = value.observe(snapshot([...deaths, box(21), box(22, 1, { itemId: 746 }), box(23, 1, { itemId: 4317 })]));

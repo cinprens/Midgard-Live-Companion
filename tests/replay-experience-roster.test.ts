@@ -1,5 +1,8 @@
 import {describe, expect, it} from 'vitest';
-import {emptyLiveTelemetry} from '../src/parser/telemetry';
+import {createElement} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import ReplayExperienceWorkspace from '../src/components/ReplayExperienceWorkspace';
+import {emptyLiveTelemetry,summarizeLiveTelemetry} from '../src/parser/telemetry';
 import type {LiveTelemetry} from '../src/parser/types';
 import type {AnalysisSummary, LiveStreamState} from '../src/shared/types';
 import {intervalForReplayCharacter, replayExperienceCharacters} from '../src/domain/replay-experience';
@@ -48,6 +51,50 @@ describe('Replay EXP character readings',()=>{
     expect(base(12,{balance:150,required:800}).balanceChange).toBeNull();
     expect(base(13,{balance:75})).toMatchObject({balanceChange:925,
       progress:{level:13,source:'last-balance',requirementSource:'official',required:11600,remaining:11525}});
+  });
+  it('measures partial and complete intervals, floors and in-between awards in one recording',()=>{
+    const status=(at:number,level:number,key:'baseLevel'|'nextBaseExp'|'baseExp'='baseLevel')=>({
+      id:key+at,timestamp:at,actorId:47,attribution:'personal' as const,confidence:'certain' as const,
+      eventType:'status' as const,statusKey:key,amount:level,rawData:{source:'self-parameter-update',timed:true},
+    });
+    const award=(at:number,n:number)=>({id:'gain'+at,timestamp:at,actorId:47,attribution:'personal' as const,
+      confidence:'certain' as const,eventType:'exp-gain' as const,expKind:'base' as const,amount:n});
+    const seed={baseLevel:12,recordingStartExp:{base:start}};
+    const read=(events:Parameters<typeof summarizeLiveTelemetry>[0],at:number)=>{
+      const telemetry=summarizeLiveTelemetry(events,seed);
+      return replayExperienceCharacters([source('one',{...telemetry,levelClockMs:at})])[0].base;
+    };
+    const first=[status(60000,13),status(60001,2000,'nextBaseExp')];
+    expect(read(first,60000).timing).toMatchObject({partial:true,durationMs:60000,perHour:51000,floor:850,projectedPercent:null});
+    const second=[...first,award(61000,35),status(180000,14),status(180001,4000,'nextBaseExp'),award(190000,7)];
+    expect(read(second,240000)).toMatchObject({balanceChange:null,progress:null,timing:{
+      partial:false,durationMs:120000,floor:2850,perHour:60000,projectedPercent:25,awardsBetween:35,awardsSince:7,
+    }});
+    expect(read(second,420000).timing).toMatchObject({awaitingLevel:true,projectedPercent:null});
+    expect(read([...second,status(240000,50,'baseExp')],250000)).toMatchObject({balanceChange:2900,
+      progress:{source:'last-balance',balance:50},timing:{projectedPercent:null}});
+    expect(read([...first,status(120000,15)],140000).timing).toBeNull();
+    expect(read([...first,status(120000,1),status(125000,2)],130000).timing).toMatchObject({floor:null,durationMs:null,perHour:null});
+    expect(read([status(60000,13),{...status(60000,14),id:'second'}],75000).timing).toMatchObject({durationMs:0,perHour:null});
+  });
+  it('renders independent Base and Job timing with a single source and no manual EXP controls',()=>{
+    const stream=source('only',{
+      baseLevel:14,jobLevel:12,recordingStartExp:{base:start,job:start},levelClockMs:240000,
+      levelRuns:{base:{fromRecordingStart:true,transitions:[
+        {level:13,atMs:60000,recordedAwards:null},{level:14,atMs:180000,previousRequired:2000,recordedAwards:null}]}},
+      timedExp:{base:{required:4000}},
+    });
+    const html=renderToStaticMarkup(createElement(ReplayExperienceWorkspace,{onChooseFolder:()=>{},state:{
+      records:[],jobs:[],folderFiles:[],settings:{replayFolder:null,databasePath:'',watchRequested:false,watchPermissionConfirmed:false,watchActive:false,watchPolicyVerified:false},
+      live:{streams:[stream],limits:{maxWorkers:1,memoryBudgetBytes:0,perFileBytes:0,pollIntervalMs:1000,settleMs:1000},
+        activeWorkers:0,queuedCount:0,bufferedBytes:0,discovery:{enabled:false,folder:null,blockedReason:null},compatibility:'skadi-unverified',mode:'incremental'},
+    }}));
+    expect(html).toContain('İki seviye arası süre');
+    expect(html).toContain('2 dk 0 sn');
+    expect(html).toContain('2.850');
+    expect(html).toContain('≈ %25');
+    expect(html).toContain('Seviye veya EXP bildirimi bekleniyor');
+    for(const label of ['Solo tahmini','Ölçüm ayarla','Yaratık başına EXP']) expect(html).not.toContain(label);
   });
   it('keeps old summaries readable without assigning legacy status values to a new level',()=>{
     const [row] = replayExperienceCharacters([source('old',{baseLevel:13,currentBaseExp:50,nextBaseExp:2000,

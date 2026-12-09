@@ -1,5 +1,8 @@
 import {serviceMessage} from '../i18n/catalog';
-import type { LiveAppearanceId } from '../shared/live-appearance';
+import { liveAppearanceForCharacter } from '../shared/live-appearance';
+import { liveSourceGroupKey } from '../domain/live-workspace';
+import type { LiveStreamState } from '../shared/types';
+import type { LiveViewPreferences } from '../shared/live-view';
 import { Skull } from 'lucide-react';
 import type { GeneralTaskbarScene, TaskbarScene } from '../domain/taskbar-scenes';
 import crest from '../assets/live/pixel-party/crest.webp';
@@ -32,7 +35,14 @@ function SceneArt({category}:{category:TaskbarScene['category']}) {
   return <span className={`drop-art scene-sprite item-sprite sprite-${sprite}`}/>;
 }
 
-export default function TaskbarDropScene({ scene, appearance }: { scene: TaskbarScene; appearance: LiveAppearanceId | null }) {
+export default function TaskbarDropScene({ scene, appearances, streams }: {
+  scene: TaskbarScene;
+  appearances: LiveViewPreferences['appearanceByCharacter'];
+  streams?: readonly LiveStreamState[];
+}) {
+  const source = streams?.find(stream => stream.id === scene.streamId);
+  const owner = scene.characterKey ?? (source && liveSourceGroupKey(source));
+  const appearance = liveAppearanceForCharacter(appearances, owner);
   const rare='itemName' in scene;
   const label=rare ? (scene.category==='card'?'Kart düştü!':'Kostüm düştü!') : generalLabels[scene.category];
   const title=rare ? scene.itemName : generalTitle(scene);

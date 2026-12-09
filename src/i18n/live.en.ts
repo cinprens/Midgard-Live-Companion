@@ -1,5 +1,14 @@
 // Local English labels used by the live tracker and the compact hunting party panel.
 export default {
+  "Dikkat gereken karakterleri filtrele": "Filter characters that need attention",
+  "Sırala": "Reorder",
+  "Karakter sırası": "Character order",
+  "Karakterleri sürükleyerek veya oklarla sırala.": "Drag characters or use the arrows to change their order.",
+  "{0} aşağı taşı": "Move {0} down",
+  "{0} yukarı taşı": "Move {0} up",
+  "Ana ekrandaki av hedefi": "Hunt target on dashboard",
+  "Hedef gösterme": "Hide target",
+  "Yeni bir uyarı geldiğinde burada görünecek.": "New alerts will appear here.",
   // Hunting party and taskbar
   "Pencere modu okunamadı. Görev çubuğu modunu yeniden seçebilirsin.": "Couldn’t read the window mode. Try opening taskbar mode again.",
   "Pencere modu değiştirilemedi.": "Couldn’t switch window modes.",
@@ -40,6 +49,7 @@ export default {
   "Uygulamayı kapat": "Close app",
   "Karakter": "Character",
   "Can / Ağırlık": "HP / Weight",
+  "Can / SP / Ağırlık": "HP / SP / Weight",
   "Son ganimet": "Recent loot",
   "· günlük": "· today",
   "Tahmini Zeny": "Estimated Zeny",

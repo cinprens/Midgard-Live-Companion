@@ -1,12 +1,19 @@
 import type { ReplayEvent } from './types';
 import {rareDropCategory} from '../shared/rare-drop';
 
-export interface InventorySlot { slot: number; itemId: number; amount: number }
+export interface InventorySlot {
+  slot: number;
+  itemId: number;
+  amount: number;
+  itemType?: number;
+  wearState?: number;
+  favorite?: boolean;
+}
 export interface InventorySeed { known: boolean; slots: InventorySlot[]; rejectedChunks: number }
 const MAX_SLOTS = 4096;
 const WEIGHT_WINDOW_MS = 1500, FOLLOW_UP_MS = 500;
 const PARTY_RECEIPT_WINDOW_MS = 250;
-export const INVENTORY_CONTROL_IDS = new Set([0x0b08,0x0b09,0x0b0a,0x0b39,0x0b0b,0x00af,0x07fa,0x01c8,0x0a0a,0x00f6,0x0125,0x00f8,0x00e7,0x01f5,0x00ee,0x00f0,0x012c,0x0b67,0x02b8]);
+export const INVENTORY_CONTROL_IDS = new Set([0x0b08,0x0b09,0x0b0a,0x0b39,0x0b0b,0x00af,0x07fa,0x01c8,0x0a0a,0x00f6,0x0125,0x00f8,0x00e7,0x01f5,0x00ee,0x00f0,0x012c,0x0b67,0x02b8,0x0999,0x099a,0x0908]);
 const safeSlot = (slot: number) => Number.isSafeInteger(slot) && slot >= 0 && slot < MAX_SLOTS;
 
 /** Variable-length RRF item records: strict TLV boundaries, never fixed offsets. */
@@ -33,19 +40,21 @@ export function decodeInventorySeed(chunks: readonly { id: number; data: Uint8Ar
           if (length !== 4 || fields.has(tag)) { valid = false; break; }
           fields.set(tag, view.getUint32(at,true));
         }
+        if ((tag === 283 || tag === 286) && length === 4) fields.set(tag, view.getUint32(at,true));
         at += length;
       }
       if (!ended || !valid || ![285,287,291].every(tag => fields.has(tag))) { valid = false; break; }
       const itemId = fields.get(291)!, amount = fields.get(287)!, slot = fields.get(285)! - 2;
       if (!itemId || !amount) continue;
       if (!safeSlot(slot) || amount > 65535) { valid = false; break; }
-      decoded.push({slot,itemId,amount});
+      decoded.push({slot,itemId,amount,itemType:fields.get(283),wearState:fields.get(286)});
     }
     if (!valid || at !== chunk.data.length) { rejectedChunks++; continue; }
     for (const item of decoded) {
       const previous = slots.get(item.slot);
       if (previous && (previous.itemId !== item.itemId || previous.amount !== item.amount)) { rejectedChunks++; continue; }
-      slots.set(item.slot, item);
+      // The worn-gear copy carries the actual equipment location for a shared bag slot.
+      if (!previous || !previous.wearState || item.wearState) slots.set(item.slot, item);
     }
   }
   return {known:bagFound && rejectedChunks === 0,slots:[...slots.values()],rejectedChunks};
@@ -86,6 +95,14 @@ export function isReliableInventoryIncoming(event: IncomingEvent): boolean {retu
 export function isVerifiedLootIncoming(event:IncomingEvent,playerId?:number|null):boolean {
   return isReliableInventoryIncoming(event)&&event.rawData?.inventorySource==='unknown'&&(playerId===undefined||actor(playerId)&&event.actorId===playerId);
 }
+/** The bag mutation and the later personal receipt proof refer to the same recorded slot. */
+export function verifiedBagIncrease(event: ReplayEvent, owner: number | null): boolean {
+  if ((event.rawData?.result !== undefined && event.rawData.result !== 0) || !isVerifiedLootIncoming(event,owner)) return false;
+  const before=event.rawData?.beforeAmount, after=event.rawData?.bagAmountAfter, slot=event.rawData?.slot;
+  return typeof slot==='number' && safeSlot(slot) &&
+    (before===null || (typeof before==='number' && Number.isSafeInteger(before) && before>0)) &&
+    typeof after==='number' && Number.isSafeInteger(after) && after<=65535 && after-(before??0)===event.amount;
+}
 interface PendingList { type: number; slots: Map<number,InventorySlot>; valid: boolean }
 interface PendingRemoval { itemId: number; amount: number; timestamp: number; reason: number }
 interface Receipt { event: ReplayEvent; eligible: boolean; weight?:InventoryWeightProof; party?:PartyPickupProof }
@@ -94,6 +111,7 @@ type EventBase = Pick<ReplayEvent,'id'|'timestamp'|'packetId'|'mapId'>;
 /** Per-file inventory state; snapshots seed/replace state, never generate income. */
 export class InventoryFlow {
   private bag: Map<number,InventorySlot>;
+  private publishedBag?: readonly Readonly<InventorySlot>[];
   private containers = new Map<number,Map<number,InventorySlot>>();
   private lists = new Map<number,PendingList>();
   private removals = new Map<number,PendingRemoval>();
@@ -113,6 +131,15 @@ export class InventoryFlow {
   private emitted = new Map<string,ReplayEvent>();
   private weight:{amount:number;timestamp:number;owner:number}|null=null;
   constructor(seed: InventorySeed,private options:{maximumPending?:number}={}) { this.known = seed.known; this.bag = new Map(seed.slots.map(slot=>[slot.slot,{...slot}])); }
+  private writeSlot(slot:number,item:InventorySlot|null):void {
+    if(item) this.bag.set(slot,item);
+    else this.bag.delete(slot);
+    this.publishedBag=undefined;
+  }
+  currentItems(): readonly Readonly<InventorySlot>[] | undefined {
+    if (!this.known || this.lists.has(0)) return undefined;
+    return this.publishedBag ??= Array.from(this.bag.values()).sort((a,b) => a.slot-b.slot);
+  }
   mapChanged(timestamp?:number): void {
     if(timestamp!==undefined)this.finalize(timestamp,false);
     this.invalidateWeight('map-change');
@@ -195,11 +222,15 @@ export class InventoryFlow {
     if(initial||this.lists.has(0)) { this.exclude(event,initial?'initial-packet-snapshot':'inventory-list-refresh');eligible=false; }
     else if(event.timestamp<=this.repairUntil||(gear&&before)||(gear&&recentRemoval)) { this.exclude(event,'existing-equipment-or-client-replacement');eligible=false; }
     else if(before&&before.itemId!==itemId) { eligible=false;this.known=false;event.rawData.excludedReason='unexplained-slot-replacement'; }
+    const sameItem = before?.itemId === itemId ? before : undefined;
     if(event.eventType!=='inventory-ack') {
       const quantity=(before?.itemId===itemId?before.amount:0)+amount;
       if(quantity>65535){eligible=false;this.known=false;event.rawData.excludedReason='slot-quantity-overflow';}
-      else this.bag.set(slot,{slot,itemId,amount:quantity});
-    } else if(gear) this.bag.set(slot,{slot,itemId,amount});
+      else if(safeSlot(slot)) {
+        this.writeSlot(slot,{...sameItem,slot,itemId,itemType,amount:quantity});
+        event.rawData.bagAmountAfter=quantity;
+      }
+    } else if(gear && safeSlot(slot)) this.writeSlot(slot,{...sameItem,slot,itemId,itemType,amount});
     if(nonIncome(event))eligible=false;
     if(!eligible)this.invalidateWeight('conflicting-inventory-receipt');
     event.eventType='inventory-ack';
@@ -232,6 +263,18 @@ export class InventoryFlow {
       return{handled:true,events:[]};
     }
     if(!INVENTORY_CONTROL_IDS.has(id))return{handled:false,events:[]};
+    // These updates change item presentation only. They must not interrupt loot weight proof.
+    if(id===0x0999 || id===0x099a || id===0x0908){
+      const expected=id===0x0999?11:id===0x099a?9:5;
+      if(data.length!==expected || !safeSlot(view.getUint16(2,true)-2) || (id===0x0908 && data[4]!>1))
+        return {handled:true,events:[],error:'Envanter yuva güncellemesi geçersiz.'};
+      const item=this.bag.get(view.getUint16(2,true)-2);
+      if(item){
+        if(id===0x0908) this.writeSlot(item.slot,{...item,favorite:data[4]===0});
+        else if(data[expected-1]===0) this.writeSlot(item.slot,{...item,wearState:id===0x0999?view.getUint32(4,true):0});
+      }
+      return {handled:true,events:[]};
+    }
     this.finalize(base.timestamp,false);
     // Lists, transfers, own consumption and removals make a concurrent weight rise ambiguous.
     // Another actor's item-use ACK does not affect this bag.
@@ -264,7 +307,10 @@ export class InventoryFlow {
         // wire indices, so no unverified bag/storage offset conversion leaks in.
         const slot=view.getUint16(at,true)-(type===0?2:0),itemId=view.getUint32(at+2,true),amount=id===0x0b09?view.getUint16(at+7,true):1;
         if(!safeSlot(slot)||!itemId||!amount||pending.slots.has(slot)||pending.slots.size>=MAX_SLOTS){pending.valid=false;return invalid('Envanter listesinde yinelenen veya geçersiz slot var.');}
-        pending.slots.set(slot,{slot,itemId,amount});
+        const stackable=id===0x0b09;
+        const wearState=view.getUint32(at+(stackable?9:11),true);
+        const favorite=(data[at+stride-1]! & (stackable?2:4))!==0;
+        pending.slots.set(slot,{slot,itemId,amount,itemType:data[at+6],wearState,favorite});
       }
       return{handled:true,events:[]};
     }
@@ -272,7 +318,7 @@ export class InventoryFlow {
       if(data.length!==4||data[2]!>3)return invalid('Envanter liste sonu uzunluğu veya türü geçersiz.');
       const type=data[2]!,pending=this.lists.get(type);this.lists.delete(type);
       if(!pending||!pending.valid||data[3]!==0)return invalid('Eksik veya başarısız envanter listesi başlangıç yerine kullanılmadı.');
-      this.containers.set(type,pending.slots);if(type===0){this.bag=new Map(pending.slots);this.known=true;this.snapshots++;}
+      this.containers.set(type,pending.slots);if(type===0){this.bag=new Map(pending.slots);this.publishedBag=undefined;this.known=true;this.snapshots++;}
       return{handled:true,events:[snapshotEvent(type,true,pending.slots.size)]};
     }
     if(id===0x00e7||id===0x01f5){
@@ -318,7 +364,7 @@ export class InventoryFlow {
       const wide=data.length===15,slot=view.getUint16(2,true)-2,itemId=wide?view.getUint32(4,true):view.getUint16(4,true),actor=view.getUint32(wide?8:6,true),remaining=view.getUint16(wide?12:10,true),success=data[wide?14:12];
       if(success!==0&&success!==1)return invalid('Eşya kullanım sonuç alanı geçersiz.');
       if(success===1&&playerId!==null&&actor===playerId&&safeSlot(slot)){
-        const before=this.bag.get(slot);if(before&&before.itemId===itemId){if(remaining===0)this.bag.delete(slot);else before.amount=remaining;}
+        const before=this.bag.get(slot);if(before&&before.itemId===itemId){this.writeSlot(slot,remaining?{...before,amount:remaining}:null);}
       }
       return{handled:true,events:[]};
     }
@@ -328,7 +374,7 @@ export class InventoryFlow {
     if(!amount)return{handled:true,events:[]};
     if(before){
       this.removals.set(slot,{itemId:before.itemId,amount,timestamp:base.timestamp,reason});
-      if(amount>=before.amount)this.bag.delete(slot);else before.amount-=amount;
+      this.writeSlot(slot,amount>=before.amount?null:{...before,amount:before.amount-amount});
       if(base.timestamp<=this.repairUntil){const match=[...this.recent].reverse().find(event=>event.rawData?.slot===slot&&event.amount===amount&&base.timestamp-event.timestamp<=500);if(match)this.exclude(match,'failed-cart-client-repair');}
     }
     return{handled:true,events:[{...base,eventType:'inventory-removal',itemId:before?.itemId,amount,actorId:playerId??undefined,confidence:'certain',attribution:'unknown',rawData:{inventoryAction:'removal',inventorySource:reason===4?'storage':reason===5?'cart':reason===6?'npc':'unknown',reason,slot,personalDrop:false,negativeFarmIncome:false}}]};

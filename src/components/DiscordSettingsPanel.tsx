@@ -1,14 +1,18 @@
 import {useEffect, useState} from 'react';
-import {discordKinds, type DiscordSettings, type DiscordSettingsPatch, type DiscordKind} from '../shared/discord';
+import {discordDigestIntervals, type DiscordSettings, type DiscordSettingsPatch, type DiscordKind} from '../shared/discord';
 import {translate} from '../i18n/catalog';
 
 const labels: Record<DiscordKind,string> = {
   death: 'Karakter ölümü', disconnect: 'Sunucu bağlantısı kesildi', card: 'Kart kazanımı',
-  costume: 'Kostüm kazanımı', 'selected-item': 'Seçili diğer eşyalar',
+  'team-loot':'Tüm ekip ganimeti', costume: 'Kostüm kazanımı', 'selected-item': 'Seçili çanta eşyaları',
   'base-level': 'Base seviye artışı', 'job-level': 'Job seviye artışı', map: 'Harita değişimi',
 };
+const eventGroups = [
+  {title:'Anlık bildirimler', kinds:['death','disconnect','base-level','job-level']},
+  {title:'Ekip özetine ekle', kinds:['team-loot','card','costume','selected-item','map']},
+] as const;
 
-export default function DiscordSettingsPanel() {
+export default function DiscordSettingsPanel({items}:{items?:ReadonlyMap<number,string>}={}) {
   const [settings, setSettings] = useState<DiscordSettings | null>(null);
   const [url, setUrl] = useState('');
   const [saving, setSaving] = useState(false);
@@ -52,11 +56,17 @@ export default function DiscordSettingsPanel() {
       </form>
       <label><input type="checkbox" checked={settings?.enabled ?? false} disabled={saving || !settings?.hasWebhook}
         onChange={e => void save({enabled:e.target.checked})}/>Discord bildirimlerini etkinleştir</label>
-      <fieldset disabled={saving || !settings}><legend>Discord’a gönderilecek olaylar</legend>
-        {discordKinds.map(kind => <label key={kind}><input type="checkbox" checked={settings?.kinds[kind] ?? false}
+      {eventGroups.map(group=><fieldset key={group.title} disabled={saving || !settings}><legend>{translate(group.title)}</legend>
+        {group.kinds.map(kind => <label key={kind}><input type="checkbox" checked={settings?.kinds[kind] ?? false}
           onChange={e => void save({kinds:{[kind]:e.target.checked}})}/>{translate(labels[kind])}</label>)}
-      </fieldset>
-      <p>Kart, kostüm ve seçili eşya bildirimleri çantaya giriş doğrulandığında gönderilir. Seçili eşyaları genel bildirim kurallarından yönetebilirsiniz.</p>
+      </fieldset>)}
+      <label>Ekip özeti aralığı<select aria-label="Ekip özeti aralığı" disabled={saving || !settings} value={settings?.digestMinutes??3}
+        onChange={e=>{const minutes=discordDigestIntervals.find(n=>n===Number(e.target.value));if(minutes)void save({digestMinutes:minutes});}}>
+        {discordDigestIntervals.map(n=><option key={n} value={n}>{`${n} dakika`}</option>)}</select></label>
+      <p>Ölüm, bağlantı kesilmesi ve seviye artışı anında bildirilir. Ganimet ve harita geçişleri tek bir ekip özetinde toplanır. Boş dönemlerde mesaj gönderilmez.</p>
+      <p>Tüm ekip ganimeti açıkken Discord seçimini kapattığın eşyalar hariç her doğrulanmış alım özete girer. Değerler Finans’taki güncel ortak fiyatlarla hesaplanır.</p>
+      <p>Discord seçimini çantadaki eşya adına tıklayarak değiştirebilirsin. Özel seçim yapmadığın eşyalarda genel bildirim kuralları geçerlidir.</p>
+      {Object.entries(settings?.itemRules??{}).length>0&&<details><summary>Özel Discord seçimleri</summary><ul>{Object.entries(settings!.itemRules).map(([id,enabled])=><li key={id}>{items?.get(Number(id))??'#'+id} · {enabled?'Açık':'Kapalı'} <button type="button" disabled={saving} onClick={()=>void save({itemRule:{itemId:Number(id),enabled:null}})}>Genel kurala dön</button></li>)}</ul></details>}
       <p>Bağlantı kesintisi için Replay’de sunucunun oturumu sonlandırdığına dair bir kayıt gerekir.</p>
       <button className="button secondary" type="button" disabled={testing || saving || !settings?.hasWebhook || !!url.trim()}
         onClick={() => void test()}>{testing ? 'Gönderiliyor…' : 'Test Bildirimi Gönder'}</button>

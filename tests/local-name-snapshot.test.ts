@@ -24,6 +24,12 @@ describe('read-only local name snapshot', () => {
     expect([...data.monsters]).toEqual(valid.monsters);
     expect(await readFile(file,'utf8')).toBe(source);
   });
+  it('loads an extended list of ordinary names and rejects overlapping item categories', async () => {
+    await writeFile(file, JSON.stringify({...valid, items:[[972,'Karvodailnirol']]}));
+    expect((await loadLocalNameSnapshot(file)).items?.get(972)).toBe('Karvodailnirol');
+    await writeFile(file, JSON.stringify({...valid, items:[[10,'Ordinary item']]}));
+    expect(await loadLocalNameSnapshot(file)).toEqual(empty);
+  });
   it('never creates missing files or directories', async () => {
     expect(await loadLocalNameSnapshot(path.join(directory,'missing', 'names.json'))).toEqual(empty);
     expect(await loadLocalNameSnapshot(directory)).toEqual(empty);

@@ -66,6 +66,7 @@ export default function TaskbarPartyRow({row, reading, view, itemNames, selected
         <Vital kind="hp" value={liveHealthPercent(stream)} detail={pair(telemetry?.hp, telemetry?.maxHp)}/>
         <Vital kind="weight" value={telemetry?.weightPercent} detail={pair(telemetry?.weight, telemetry?.maxWeight, 10)}
           warning={telemetry?.weightPercent != null && telemetry.weightPercent >= row.threshold}/>
+        <small className="taskbar-strip-sp">SP <b>{pair(telemetry?.sp, telemetry?.maxSp)}</b></small>
       </div>
       <div className="taskbar-strip-loot" aria-label="Son üç ganimet ve günlük adetleri">
         <small className="taskbar-mobile-label">Son ganimet</small>

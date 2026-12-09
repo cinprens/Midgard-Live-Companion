@@ -17,7 +17,7 @@ const monsterData = calculatorFolder ? await loadCalculatorMonsterNames(calculat
 if (calculatorFolder && !monsterData.names.size) throw new Error('Belirtilen Ragnarok Calculator klasöründe canavar adları bulunamadı.');
 
 const byId = ([a], [b]) => a - b;
-const groups = { cards: [], costumes: [], monsters: [...monsterData.names].sort(byId) };
+const groups = { items: [...items.names].filter(([id]) => !items.categories.has(id)).sort(byId), cards: [], costumes: [], monsters: [...monsterData.names].sort(byId) };
 for (const [id, category] of [...items.categories].sort(byId)) {
   const name = items.names.get(id);
   if (name) groups[category === 'card' ? 'cards' : 'costumes'].push([id, name]);

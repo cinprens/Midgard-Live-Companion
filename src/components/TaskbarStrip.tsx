@@ -7,7 +7,6 @@ import { taskbarHuntCount } from '../domain/taskbar-hunt';
 import type { LiveViewPreferences } from '../shared/live-view';
 import type { AppState, LiveNotification, TaskbarOptions } from '../shared/types';
 import type { TaskbarScene } from '../domain/taskbar-scenes';
-import { liveAppearanceForCharacter } from '../shared/live-appearance';
 import TaskbarDropScene from './TaskbarDropScene';
 import TaskbarPartyRow from './TaskbarPartyRow';
 import { taskbarEstimateHint, taskbarEstimateText } from './taskbar-estimate';
@@ -140,7 +139,6 @@ export default function TaskbarStrip({ state, view, pending, error, notification
   const strip = useRef<HTMLElement>(null);
   const exit = useRef<HTMLButtonElement>(null);
   const header = useRef<HTMLElement>(null);
-  const sceneOwner = scene?.characterKey ?? (scene && rows.find(row => row.streams.some(source => source.id === scene.streamId))?.key);
   const soundOn = !preferences.muted && preferences.volume > 0 && audioReady === true;
   const soundAction = soundOn ? 'Bildirim sesini kapat' : preferences.volume === 0 ? 'Bildirim sesini %50 ile aç' : 'Bildirim sesini aç';
   const sender = notification?.character || state.live?.streams.find(source => source.id === notification?.streamId)?.filename || 'Bilinmeyen kaynak';
@@ -229,14 +227,14 @@ export default function TaskbarStrip({ state, view, pending, error, notification
     </header>
     {rows.length ? <>
       <div className="taskbar-party-columns" aria-hidden="true">
-        <span>Karakter</span><span>Can / Ağırlık</span><span>Son ganimet <em>· günlük</em></span><span>Tahmini Zeny <em>· bugün</em></span><span>EXP <em>· kayıt boyunca</em></span><span/>
+        <span>Karakter</span><span>Can / SP / Ağırlık</span><span>Son ganimet <em>· günlük</em></span><span>Tahmini Zeny <em>· bugün</em></span><span>EXP <em>· kayıt boyunca</em></span><span/>
       </div>
       <section ref={roster} className="taskbar-party-roster" aria-label="Takip edilen karakterler">
         {rows.map((row, index) => <TaskbarPartyRow key={row.key} row={row} reading={readings[index]} view={view} itemNames={itemNames}
           selected={row.key === selectedKey} expanded={row.key === expanded} onToggle={() => toggle(row.key)}/>)}
       </section>
     </> : <div className="taskbar-party-empty"><AudioLines size={19}/><strong>Kayıt bekleniyor</strong><span>{state.settings.replayFolder ? 'Karakterler Replay okununca burada görünecek.' : 'Ana pencereden Replay klasörünü seç.'}</span></div>}
-    {scene && <TaskbarDropScene key={scene.id} scene={scene} appearance={liveAppearanceForCharacter(view.appearanceByCharacter, sceneOwner)}/>}
+    {scene && <TaskbarDropScene key={scene.id} scene={scene} streams={state.live?.streams} appearances={view.appearanceByCharacter}/>}
     {(error || dock.error) && <span className="taskbar-strip-error" role="alert">{error || dock.error}</span>}
   </main>;
 }

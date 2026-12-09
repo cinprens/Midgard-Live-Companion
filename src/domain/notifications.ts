@@ -1,6 +1,4 @@
-import {inventoryConfirmationTime,isVerifiedLootIncoming} from '../parser/inventory';
-import {rareDropCategory} from '../shared/rare-drop';
-
+import type {BagPickup} from '../shared/auto-farm';
 /** Volatile alert state only. This module has no filesystem, database or logging dependency. */
 export const ALERT_KINDS = ['death', 'weight', 'card', 'glass-bead', 'old-blue-box', 'city', 'level', 'monster'] as const;
 export type AlertKind = typeof ALERT_KINDS[number];
@@ -8,6 +6,7 @@ export const GLASS_BEAD_ITEM_ID = 746;
 export const OLD_BLUE_BOX_ITEM_ID = 603;
 export interface AlertPreferences {
   enabled: Record<AlertKind, boolean>;
+  inventoryLootSound: boolean;
   weightThreshold: number;
   selectedCardIds: number[];
   selectedMonsterIds: number[];
@@ -69,8 +68,7 @@ export interface NotificationSnapshot {
   telemetry?: NotificationTelemetry | null;
   playerId?: number | null;
   mapName?: string | null;
-  nameForItem?: (itemId: number) => string | undefined;
-  isRareItem?: (itemId: number) => boolean;
+  pickups?: readonly BagPickup[];
   /** A new file identity or truncation. A normal RRF header update must not set this. */
   reset?: boolean;
   /** Events contain only newly decoded packets or corrected prior observations. */
@@ -78,6 +76,7 @@ export interface NotificationSnapshot {
 }
 export const DEFAULT_ALERT_PREFERENCES: Readonly<AlertPreferences> = Object.freeze({
   enabled: Object.freeze({ death: true, weight: true, card: true, 'glass-bead': false, 'old-blue-box': true, city: true, level: true, monster: true }),
+  inventoryLootSound: true,
   weightThreshold: 65,
   selectedCardIds: Object.freeze([]) as unknown as number[],
   selectedMonsterIds: Object.freeze([1313]) as unknown as number[],
@@ -93,7 +92,7 @@ export function selectedItemIds(preferences: AlertPreferences): number[] {
   const ids=preferences.selectedCardIds;
   return preferences.enabled['glass-bead']&&!ids.includes(GLASS_BEAD_ITEM_ID)?[...ids,GLASS_BEAD_ITEM_ID]:ids;
 }
-const preferenceKeys = new Set(['enabled', 'weightThreshold', 'selectedCardIds', 'selectedMonsterIds', 'cityMaps', 'volume', 'muted']);
+const preferenceKeys = new Set(['enabled', 'weightThreshold', 'selectedCardIds', 'selectedMonsterIds', 'cityMaps', 'volume', 'muted', 'inventoryLootSound']);
 const plainObject = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const clonePreferences = (value: AlertPreferences): AlertPreferences => ({ ...value, enabled: { ...DEFAULT_ALERT_PREFERENCES.enabled,...value.enabled }, selectedCardIds: [...value.selectedCardIds], selectedMonsterIds:[...(value.selectedMonsterIds??[1313])], cityMaps: [...value.cityMaps] });
 const normalizeMap = (value: string): string => value.normalize('NFC').trim().toLowerCase().replace(/\.gat$/i, '');
@@ -112,6 +111,10 @@ export function validateAlertPreferences(value: unknown, defaults: AlertPreferen
       if (typeof selected !== 'number' || !Number.isFinite(selected) || selected < minimum || selected > maximum) throw new Error(`${key === 'volume' ? 'Ses düzeyi' : 'Ağırlık eşiği'} izin verilen aralıkta olmalıdır.`);
       result[key] = selected;
     }
+  }
+  if (value.inventoryLootSound !== undefined) {
+    if (typeof value.inventoryLootSound !== 'boolean') throw new Error('Geçersiz çanta sesi tercihi.');
+    result.inventoryLootSound=value.inventoryLootSound;
   }
   if (value.muted !== undefined) {
     if (typeof value.muted !== 'boolean') throw new Error('Geçersiz sessiz mod tercihi.');
@@ -137,9 +140,6 @@ interface StreamAlertState {
   watermark: number;
   countsAtWatermark: Map<string, number>;
   watermarkSaturated: boolean;
-  lootBaselineTimestamp: number;
-  lootBaselineCounts: Map<string, number>;
-  lootBaselineSaturated: boolean;
   weight: number | null;
   maxWeight: number | null;
   weightLatched: boolean;
@@ -151,19 +151,13 @@ export type AlertPreferencesPatch = Omit<Partial<AlertPreferences>, 'enabled'> &
 export interface NotificationEngineOptions { clock?: () => number; maxFingerprintsPerStream?: number; maxNotificationsPerSnapshot?: number; }
 const knownNonnegative = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0;
 const knownLevel = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
-const relevantEvent = (event: NotificationEvent): boolean => ['player-death', 'status', 'level-up', 'map', 'item-obtained'].includes(event.eventType);
+const relevantEvent = (event: NotificationEvent): boolean => ['player-death', 'status', 'level-up', 'map'].includes(event.eventType);
 function eventFingerprint(event: NotificationEvent): string {
   // Packet positions and IDs can move when RRF section headers change. Use semantic fields.
   return JSON.stringify([event.eventType, event.timestamp, event.actorId, event.targetId, event.itemId, event.amount,
     event.mapId, event.packetId, event.statusKey, event.expKind, event.rawData?.status,
     event.rawData?.levelType, event.rawData?.previousLevel, event.rawData?.slot, event.rawData?.result]);
 }
-const lootFingerprint=(event:NotificationEvent,incremental?:boolean)=>JSON.stringify([incremental?event.id:null,event.timestamp,event.actorId,event.itemId,event.amount,event.packetId,event.rawData?.slot,event.rawData?.result]);
-function confirmedLootTime(event:NotificationEvent,playerId:number|null|undefined):number|null {
-  if(playerId===undefined||(event.rawData?.result!==undefined&&event.rawData.result!==0)||!isVerifiedLootIncoming(event,playerId))return null;
-  return inventoryConfirmationTime(event);
-}
-const notificationTime=(event:NotificationEvent,playerId:number|null|undefined)=>confirmedLootTime(event,playerId)??event.timestamp;
 const statusKey = (event: NotificationEvent): string => event.statusKey ?? String(event.rawData?.status ?? '').replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase());
 const ratio = (state: StreamAlertState): number | null => state.weight !== null && state.maxWeight !== null && state.maxWeight > 0 ? state.weight * 100 / state.maxWeight : null;
 
@@ -206,7 +200,6 @@ export class NotificationEngine {
     const baseline = !state || snapshot.reset === true || state.recordingId !== snapshot.recordingId;
     if (baseline) {
       state = { recordingId: snapshot.recordingId, watermark: -1, countsAtWatermark: new Map(), watermarkSaturated: false,
-        lootBaselineTimestamp:-1,lootBaselineCounts:new Map(),lootBaselineSaturated:false,
         weight: null, maxWeight: null, weightLatched: false, baseLevel: null, jobLevel: null,
         map: snapshot.mapName ? normalizeMap(snapshot.mapName) : null };
       this.streams.set(snapshot.streamId, state);
@@ -226,45 +219,32 @@ export class NotificationEngine {
         character: snapshot.character, characterKey:snapshot.characterKey, at: new Date(this.clock()).toISOString(), message, ...fields };
       if (replace < 0) output.push(notification); else output[replace] = notification;
     };
+    // The ledger already handled ownership, corrections, replay baselines and mirrored files.
+    const selectedItems=new Set([...selectedItemIds(this.preferences),...sharedItemIds]);
+    const itemAmounts=new Map<number,{name:string;amount:number}>();
+    for(const pickup of snapshot.pickups??[]){
+      if(pickup.category!=='ordinary' || !this.preferences.enabled.card ||
+        (pickup.itemId===OLD_BLUE_BOX_ITEM_ID ? !this.preferences.enabled['old-blue-box'] : !selectedItems.has(pickup.itemId)))continue;
+      const current=itemAmounts.get(pickup.itemId);
+      itemAmounts.set(pickup.itemId,{name:pickup.itemName,amount:(current?.amount??0)+pickup.quantity});
+    }
+    for(const [itemId,{name,amount}] of itemAmounts){
+      push(itemId===OLD_BLUE_BOX_ITEM_ID?'old-blue-box':'card', `${snapshot.character}: ${name} çantaya geldi (${new Intl.NumberFormat('tr-TR').format(amount)} adet).`, {itemId,amount,subject:name});
+    }
     let maximumTimestamp = -1;
-    for (const event of snapshot.events) if (Number.isFinite(event.timestamp) && event.timestamp >= 0) {
-      maximumTimestamp = Math.max(maximumTimestamp, notificationTime(event,snapshot.playerId));
-      if(baseline)current.lootBaselineTimestamp=Math.max(current.lootBaselineTimestamp,event.timestamp);
-    }
-    if(baseline)for(const event of snapshot.events){
-      if(event.timestamp!==current.lootBaselineTimestamp||!['item-obtained','inventory-ack'].includes(event.eventType)||!event.itemId||confirmedLootTime(event,snapshot.playerId)!==null)continue;
-      const fingerprint=lootFingerprint(event,snapshot.incremental);
-      if(current.lootBaselineCounts.has(fingerprint)||current.lootBaselineCounts.size<this.maxFingerprints)current.lootBaselineCounts.set(fingerprint,(current.lootBaselineCounts.get(fingerprint)??0)+1);
-      else current.lootBaselineSaturated=true;
-    }
-    // A temporarily cut tail must not move the watermark backwards and replay old alerts later.
+    for (const event of snapshot.events) if (Number.isFinite(event.timestamp)) maximumTimestamp=Math.max(maximumTimestamp,event.timestamp);
     if (!baseline && maximumTimestamp < current.watermark) return output;
     const oldBaseLevel = current.baseLevel, oldJobLevel = current.jobLevel;
     const explicitPrevious: { base?: number; job?: number } = {};
-    const selectedItems=new Set([...selectedItemIds(this.preferences),...sharedItemIds]);
-    const itemAmounts = new Map<number, number>();
     const changedStatus = new Set<string>();
     const sameTimeSeen = new Map<string, number>();
     const nextWatermarkCounts = new Map<string, number>();
-    const baselineLootSeen=new Map<string,number>();
     let saturated = false;
     let ordered = snapshot.events;
-    for (let i = 1; i < snapshot.events.length; i++) if (notificationTime(snapshot.events[i],snapshot.playerId) < notificationTime(snapshot.events[i - 1],snapshot.playerId)) { ordered = [...snapshot.events].sort((a, b) => notificationTime(a,snapshot.playerId) - notificationTime(b,snapshot.playerId)); break; }
+    for (let i = 1; i < snapshot.events.length; i++) if (snapshot.events[i].timestamp < snapshot.events[i - 1].timestamp) { ordered = [...snapshot.events].sort((a, b) => a.timestamp - b.timestamp); break; }
     for (const event of ordered) {
-      const eventTime=notificationTime(event,snapshot.playerId);
+      const eventTime=event.timestamp;
       if (!Number.isFinite(event.timestamp) || eventTime < current.watermark || event.timestamp < 0 || !relevantEvent(event)) continue;
-      if(event.eventType==='item-obtained'){
-        if(confirmedLootTime(event,snapshot.playerId)===null)continue;
-        if(current.watermarkSaturated&&event.timestamp<=current.watermark)continue;
-        if(!baseline&&event.timestamp<current.lootBaselineTimestamp)continue;
-        if(!baseline&&event.timestamp===current.lootBaselineTimestamp){
-          if(current.lootBaselineSaturated)continue;
-          const key=lootFingerprint(event,snapshot.incremental);
-          if(!baselineLootSeen.has(key)&&baselineLootSeen.size>=this.maxFingerprints)continue;
-          const count=(baselineLootSeen.get(key)??0)+1;baselineLootSeen.set(key,count);
-          if(count<=(current.lootBaselineCounts.get(key)??0))continue;
-        }
-      }
       const fingerprint = snapshot.incremental ? JSON.stringify([event.id,eventFingerprint(event)]) : eventFingerprint(event);
       if (eventTime === maximumTimestamp) {
         if (nextWatermarkCounts.has(fingerprint) || nextWatermarkCounts.size < this.maxFingerprints) nextWatermarkCounts.set(fingerprint, (nextWatermarkCounts.get(fingerprint) ?? 0) + 1);
@@ -297,11 +277,6 @@ export class NotificationEngine {
           current[key] = event.amount;
           if (event.eventType === 'level-up' && knownLevel(event.rawData?.previousLevel)) explicitPrevious[key === 'baseLevel' ? 'base' : 'job'] = event.rawData.previousLevel;
         }
-      } else if (event.eventType === 'item-obtained' && event.itemId !== undefined && knownNonnegative(event.amount) && event.amount > 0) {
-        const id=event.itemId;
-        if (baseline || !this.preferences.enabled.card || (id===OLD_BLUE_BOX_ITEM_ID ? !this.preferences.enabled['old-blue-box'] : !selectedItems.has(id))) continue;
-        if (rareDropCategory(event.rawData?.itemType,event.rawData?.equipLocation)) continue;
-        itemAmounts.set(id,(itemAmounts.get(id)??0)+event.amount);
       }
     }
     const telemetry = snapshot.telemetry;
@@ -326,13 +301,6 @@ export class NotificationEngine {
     }
     for (const [kind, previous, value] of [['base', oldBaseLevel ?? explicitPrevious.base, current.baseLevel], ['job', oldJobLevel ?? explicitPrevious.job, current.jobLevel]] as const) {
       if (previous != null && value !== null && value > previous) push('level', `${snapshot.character}: ${kind === 'base' ? 'Temel' : 'Meslek'} seviyesi ${value} oldu.`, { amount: value });
-    }
-    for (const [itemId,amount] of itemAmounts) {
-      if(snapshot.isRareItem?.(itemId))continue;
-      const fallback=itemId===OLD_BLUE_BOX_ITEM_ID?'Old Blue Box':itemId===GLASS_BEAD_ITEM_ID?'Glass Bead':`Eşya #${itemId}`;
-      const catalogName=snapshot.nameForItem?.(itemId);
-      const name=catalogName&&catalogName!==`Eşya #${itemId}`?catalogName:fallback;
-      push(itemId===OLD_BLUE_BOX_ITEM_ID?'old-blue-box':'card', `${snapshot.character}: ${name} çantaya geldi (${new Intl.NumberFormat('tr-TR').format(amount)} adet). Kaynağı doğrulanmadı.`, {itemId,amount,subject:name});
     }
     if (maximumTimestamp === current.watermark) {
       for (const [fingerprint, count] of current.countsAtWatermark) {

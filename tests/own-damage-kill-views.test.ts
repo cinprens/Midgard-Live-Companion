@@ -116,7 +116,7 @@ describe('own damage Kill Count projections',()=>{
     const{dir,store}=await fixture();store.killCount.observe(replay([death(101,20000,9,{attribution:'other'}),tick]),info(dir),owner());
     const state=store.killCount.snapshot(),html=renderToStaticMarkup(createElement(KillCountPanel,{state,characters:[]}));
     expect(state.totals).toMatchObject({observedDeaths:0,totalKills:null,confirmedPersonalKills:0});expect(state.characters[0].available).toBe(true);
-    expect(html).toContain('Hasarına göre kesim');expect(html).toContain('hasara dayalı tahmindir');
+    expect(html).toContain('Hasarına göre kesim');expect(html).toContain('Deneysel · Tahmini');
     expect(html).toContain('Kendi hasarınla eşleşen kesim yok');expect(html).toContain('data-summary-kills="true">0');
     for(const removed of ['Gözlenen ölüm','data-kill-metric=','Av geçmişi','Son görülme'])expect(html).not.toContain(removed);
   });

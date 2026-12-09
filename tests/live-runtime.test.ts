@@ -59,6 +59,27 @@ describe('resource admitted fair worker queue',()=>{
 });
 
 describe('experimental multi-source controller',()=>{
+  it('labels live monster and item observations separately and refreshes a settled view without parsing again',async()=>{
+    const {files}=await fixtureFiles();
+    const bytes=await readFile(files[0]);
+    const parsed=parseReplay(bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.length),'source.rrf');
+    const rawName='Ã§Ã¶';
+    const monster={monsterId:1002,name:rawName,observedDeaths:1,certainPersonalKills:0,estimatedPersonalKills:1,partyKills:0,damage:42,lastSeenMs:0,killsPerHour:0,unknownKills:0,otherKills:0,drops:null};
+    parsed.summary.monsters=[monster];
+    parsed.summary.itemObservations={groundCount:1,groundQuantity:1,obtainedCount:0,obtainedQuantity:0,personalDropCount:null,confidence:'observed-only',items:[{itemId:1002,groundCount:1,groundQuantity:1,obtainedCount:0,obtainedQuantity:0}]};
+    let reads=0;
+    const live=controller({parser:async()=>{reads++;return parsed;}});
+    await live.addFiles(files);await live.waitForIdle();
+    const before=live.snapshot().streams[0].summary!;
+    expect(before.monsters[0].name).toBe('Canavar #1002');
+    expect(before.itemObservations!.items[0].itemName).toBe('Eşya #1002');
+    live.setNames({monsters:new Map([[1002,'Poring']]),items:new Map([[1002,'Iron Ore']])});
+    const after=live.snapshot().streams[0].summary!;
+    expect(after.monsters[0]).toMatchObject({name:'Poring',deaths:1,damage:42});
+    expect(after.itemObservations!.items[0]).toMatchObject({itemName:'Iron Ore',groundQuantity:1});
+    expect(parsed.summary.monsters[0].name).toBe(rawName);
+    expect(reads).toBe(1);
+  });
   it('advances successful read time only after a snapshot ACK beyond the recording frontier',async()=>{
     const{files}=await fixtureFiles(),data=await readFile(files[0]),base=parseReplay(data.buffer.slice(data.byteOffset,data.byteOffset+data.byteLength),'source.rrf');
     let now=Date.now()+10000,count=5,startedAt=base.summary.startedAt,first=true,reject=false,entered!:()=>void,release!:()=>void;

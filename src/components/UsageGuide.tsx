@@ -42,11 +42,11 @@ export default function UsageGuide() {
         {english ? <>
           <li>To track an item, go to <strong>Add an alert</strong> and select <strong>Item</strong>. Type an item name such as <strong>Fly Wing</strong> and click the matching result.</li>
           <li>For a weight warning, go to <strong>General rules</strong> and turn on <strong>Inventory weight</strong>. Click the row, enter a percentage and click <strong>Apply</strong>.</li>
-          <li>To change how long an alert fills the compact panel, enter {MIN_SCENE_SECONDS} to {MAX_SCENE_SECONDS} seconds under <strong>Scene duration</strong> and click <strong>Save duration</strong>. Cards and costumes have their own duration settings.</li>
+          <li>Alerts appear in Live tracking and Taskbar mode. Under <strong>Scene duration</strong>, enter {MIN_SCENE_SECONDS} to {MAX_SCENE_SECONDS} seconds and click <strong>Save duration</strong>. Cards and costumes have their own duration settings.</li>
         </> : <>
           <li>Belirli bir eşya için <strong>Hızlı bildirim ekle</strong> bölümünde <strong>Eşya</strong> seç. Örneğin <strong>Fly Wing</strong> yaz ve sonuçtaki eşyaya tıkla.</li>
           <li>Çantan dolarken uyarı almak için <strong>Genel kurallar</strong> altında <strong>Çanta ağırlığı</strong> anahtarını aç. Satıra tıkla, istediğin yüzdeyi gir ve <strong>Uygula</strong> düğmesine bas.</li>
-          <li>Uyarının küçük paneli kaç saniye kaplayacağını seçmek için ilgili kuralda <strong>Sahne süresi</strong> alanına {MIN_SCENE_SECONDS} ile {MAX_SCENE_SECONDS} arasında bir sayı yazıp <strong>Süreyi kaydet</strong> düğmesine bas. Kart ve kostüm süreleri de kendi bölümlerinden ayarlanır.</li>
+          <li>Uyarılar Canlı takip ekranında ve görev çubuğu modunda görünür. İlgili kuralda <strong>Sahne süresi</strong> alanına {MIN_SCENE_SECONDS} ile {MAX_SCENE_SECONDS} arasında bir saniye değeri girip <strong>Süreyi kaydet</strong> düğmesine bas. Kart ve kostüm sürelerini kendi bölümlerinden ayarlayabilirsin.</li>
         </>}
       </ol>
     </details>

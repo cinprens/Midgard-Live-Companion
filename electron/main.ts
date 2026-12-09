@@ -1,4 +1,6 @@
-import { app, BaseWindow, WebContentsView, dialog, ipcMain, safeStorage, session, type Session, type WebContents } from 'electron';
+import {bagOwner} from '../src/shared/bag-owner';
+import {itemDisplayName,monsterDisplayName} from '../src/shared/replay-names';
+import { app, BaseWindow, WebContentsView, dialog, ipcMain, safeStorage, screen, session, type Session, type WebContents } from 'electron';
 import {DiscordPreferences} from './discord-settings';
 import {DiscordDelivery} from './discord-delivery';
 import {DiscordEvents} from './discord-events';
@@ -11,10 +13,10 @@ import { pathToFileURL } from 'node:url';
 import type { AppState, ManualCharacterInput } from '../src/shared/types';
 import {killDailyDate} from '../src/shared/kill-daily';
 import type {RareDropEvent} from '../src/shared/rare-drop';
-import {usesSelectedItemSound} from '../src/domain/alert-targets';
-import type {ObservedPickup} from './compact-farm-store';
+import {selectedForItemAlerts,usesSelectedItemSound} from '../src/domain/alert-targets';
+import type {BagPickup} from '../src/shared/auto-farm';
 import type { ParsedReplay } from '../src/parser/types';
-import { ALERT_KINDS, GLASS_BEAD_ITEM_ID, OLD_BLUE_BOX_ITEM_ID, selectedItemIds, NotificationEngine, createDefaultAlertPreferences, validateAlertPreferences, type AlertKind, type LiveNotification } from '../src/domain/notifications';
+import { ALERT_KINDS, GLASS_BEAD_ITEM_ID, NotificationEngine, createDefaultAlertPreferences, validateAlertPreferences, type AlertKind, type LiveNotification } from '../src/domain/notifications';
 import { MonsterDeathAlertEngine } from '../src/domain/monster-death-alerts';
 import { ReplayClockStore } from '../src/domain/replay-clock';
 import type { ReplayClockReferenceInput } from '../src/shared/replay-clock';
@@ -30,10 +32,10 @@ import { ExpansionAlertManager } from '../src/domain/expansion-alerts';
 import type { CatalogSearch } from '../src/shared/expansion';
 import type { FarmPriceInput } from '../src/shared/auto-farm';
 import type { KillExperienceControl, KillExperiencePenaltyInput, KillExperienceRateInput } from '../src/shared/kill-experience';
-import { loadLocalItemCatalog } from './local-item-names';
-import { loadCalculatorMonsterNames } from './local-monster-names';
 import { loadLocalNameSnapshot } from './local-name-snapshot';
 import { referenceGameNames, setReferenceNameSnapshot } from './reference-game-names';
+import { loadLocalItemCatalog } from './local-item-names';
+import { loadCalculatorMonsterNames } from './local-monster-names';
 import { EXPERIENCE_ENABLED, SOLO_EXPERIENCE_ENABLED } from '../src/shared/features';
 import { FinanceViewSettings } from './finance-view-settings';
 import { KillViewSettings } from './kill-view-settings';
@@ -42,7 +44,7 @@ import {createDefaultHuntAnalyticsPreferences,validateHuntAnalyticsPreferences} 
 import {prepareStartupDatabase} from './startup-preparation';
 import {startupScreenUrl} from './startup-screen';
 import {UiLanguage} from './ui-language';
-import {TaskbarWindow, readTaskbarOptions} from './taskbar-window';
+import {TaskbarWindow, mainWindowSize, readTaskbarOptions} from './taskbar-window';
 import {groupLiveSources} from '../src/domain/live-workspace';
 
 export const WATCH_POLICY_VERIFIED=false;
@@ -79,16 +81,11 @@ let lastPublishedKillCountRevision:number|undefined;
 let killExperienceControlTail:Promise<unknown>=Promise.resolve();
 let jobTracks:Record<string,'novice'|'first'|'second'|null>={};
 const farmSignalCache=new Map<string,{revision:number;receipts:{id:string;itemId:number;quantity:number;value:number|null;verified:boolean}[]}>();
-const loadedNameSources=new Set<string>(),localItemNames=new Map<number,string>();
+// Build-time metadata from the two project catalogs. Game installations are optional.
+const localNames={items:new Map<number,string>(),monsters:new Map<number,string>()};
+const loadedNameSources=new Set<string>(),installedItemNames=new Map<number,string>();
 const localRareCategories=new Map<number,'card'|'costume'>([[4317,'card']]);
-let localMonsterNames = new Map<number, string>();
-let calculatorMonsterNames = new Map<number, string>();
-function refreshLocalMonsterNames():void {
-  localMonsterNames=new Map([...expansion.catalogMonsterNames(), ...calculatorMonsterNames]);
-  expansion.killCount.setLocalMonsterNames(localMonsterNames);
-  if ('setLocalMonsterNames' in expansion.killDaily) expansion.killDaily.setLocalMonsterNames(localMonsterNames);
-  expansion.targetHunt.setLocalMonsterNames(localMonsterNames);
-}
+let installedMonsterNames=new Map<number,string>();
 const knownLiveStreams=new Set<string>();
 let preferenceError:string|null=null;
 let publishTimer:ReturnType<typeof setTimeout>|undefined;
@@ -141,19 +138,38 @@ async function restoreMobsterSound(sources:string[]):Promise<void>{
   for(const candidate of candidates){try{const file=await realpath(candidate);const sound=await readRagnarokMobsterSound(file);memory.sounds.monster={name:sound.name,dataUrl:sound.dataUrl};memory.preferences.gameMobsterSound={archivePath:file,entry:sound.entry};return;}catch{/* An absent optional game installation keeps the default tone. */}}
 }
 async function readLootChimeSound(){const sound=await readMemorySound(path.join(__dirname,'../build/audio/loot-chime.wav'));return{...sound,name:'MIDGARD ganimet çanı'};}
+function refreshLocalNames():void{
+  const imported=expansion.importedReplayNames();
+  localNames.items=new Map([...referenceGameNames.items,...installedItemNames,...imported.items]);
+  localNames.monsters=new Map([...referenceGameNames.monsters,...imported.monsters,...installedMonsterNames]);
+  live?.setNames(localNames);
+  for(const store of [expansion.killCount,expansion.killDaily,expansion.targetHunt])store.setLocalMonsterNames(localNames.monsters);
+  for(const store of [expansion.autoFarm,expansion.financeDaily]){
+    store.setLocalItemNames(localNames.items);
+    if('setRareCategories' in store)store.setRareCategories(localRareCategories);
+  }
+}
 async function loadNamesFor(sources:string[]):Promise<void>{
-  const selected=[...new Map(sources.map(source=>[path.dirname(path.resolve(source)).toLowerCase(),source])).entries()].filter(([folder])=>!loadedNameSources.has(folder));
+  const folders=new Map(sources.map(source=>{
+    const folder=path.dirname(path.resolve(source));
+    return [process.platform==='win32'?folder.toLowerCase():folder,source];
+  }));
+  const selected=[...folders].filter(([folder])=>!loadedNameSources.has(folder));
   const results=await Promise.allSettled(selected.map(async([folder,source])=>({folder,catalog:await loadLocalItemCatalog(source)})));
+  let changed=false;
   for(const result of results){
     if(result.status!=='fulfilled')continue;
     loadedNameSources.add(result.value.folder);
-    for(const [id,name] of result.value.catalog.names)if(!localItemNames.has(id))localItemNames.set(id,name);
-    for(const [id,kind] of result.value.catalog.categories)if(!localRareCategories.has(id))localRareCategories.set(id,kind);
+    for(const [id,name] of result.value.catalog.names){
+      if(installedItemNames.has(id))continue;
+      installedItemNames.set(id,name);changed=true;
+    }
+    for(const [id,kind] of result.value.catalog.categories){
+      if(localRareCategories.has(id))continue;
+      localRareCategories.set(id,kind);changed=true;
+    }
   }
-  if(selected.length)for(const store of [expansion.autoFarm, expansion.financeDaily]){
-    store.setLocalItemNames(localItemNames);
-    if('setRareCategories' in store)store.setRareCategories(localRareCategories);
-  }
+  if(changed)refreshLocalNames();
 }
 function state():AppState{
   const current=memory.applyIdentities(live.snapshot());
@@ -164,10 +180,12 @@ function state():AppState{
   expansion.autoFarm.syncStatuses(current.streams);
   const farm=expansion.autoFarm;
   if ('lastLootFor' in farm) for (const stream of current.streams) {
-    const receipt=farm.lastLootFor(stream.id,stream.character?.key);
+    const ownerKey=stream.character && bagOwner(stream.summary,stream.character).key;
+    const receipt=farm.lastLootFor(stream.id,ownerKey);
     if (receipt && stream.summary) {
       stream.lastLoot=receipt;
-      stream.recentLoot=farm.recentLootFor(stream.id,stream.character?.key);
+      const recent=farm.recentLootFor(stream.id,ownerKey);
+      if(recent) stream.recentLoot={...recent,items:recent.items.map(item=>({...item,itemName:itemDisplayName(item.itemId,localNames.items)}))};
     }
   }
   expansion.killCount.syncStatuses(current.streams);
@@ -209,7 +227,10 @@ function savePreferences(alertPatch?: Parameters<NotificationEngine['setPreferen
     snapshot.alerts=alertPatch===undefined?currentAlerts:validateAlertPreferences(alertPatch,currentAlerts);
     if(alertPatch!==undefined && preferences.sessionOnly)memory.preferences.alerts=notifications.setPreferences(snapshot.alerts);
     await preferences.save(snapshot);
-    if(alertPatch!==undefined)memory.preferences.alerts=notifications.setPreferences(snapshot.alerts);
+    if(alertPatch!==undefined){
+      memory.preferences.alerts=notifications.setPreferences(snapshot.alerts);
+      discordDelivery?.settingsChanged(false);
+    }
   });
   preferenceQueue=saving.catch(()=>undefined);
   return saving.catch(error=>{preferenceError=errorText(error);schedulePublish();throw error;});
@@ -219,69 +240,78 @@ function expansionSignals():void{
   if(shutdown||!expansion||!experience||!expansionAlerts)return;
   const now=Date.now(),farm=expansion.autoFarm.snapshot(),global=notifications.getPreferences();
   const streams=memory.applyIdentities(live.snapshot()).streams;
-  const keys=new Set(streams.map(stream=>stream.character!.key));
-  for(const key of farmSignalCache.keys())if(!keys.has(key))farmSignalCache.delete(key);
-  for(const key of keys){
-    const stream=streams.find(value=>value.character?.key===key),character=farm.characters.find(value=>value.characterKey===key);
-    if(stream&&(['paused','stopped','missing','error'].includes(stream.status)||stream.sourceMode==='folder'&&stream.liveActivity!=='live'))continue;
+  const owners=new Map<string,(typeof streams)[number]>();
+  for(const stream of streams){
+    if(['paused','stopped','missing','error'].includes(stream.status)||stream.sourceMode==='folder'&&stream.liveActivity!=='live')continue;
+    const key=bagOwner(stream.summary,stream.character!).key;
+    if(!owners.has(key))owners.set(key,stream);
+  }
+  for(const key of farmSignalCache.keys())if(!owners.has(key))farmSignalCache.delete(key);
+  for(const [key,stream] of owners){
+    const character=farm.characters.find(value=>value.characterKey===key);
     let cached=farmSignalCache.get(key);if(!cached||cached.revision!==farm.revision){cached={revision:farm.revision,receipts:expansion.autoFarm.alertReceipts(key)};farmSignalCache.set(key,cached);}
-    const{receipts}=cached,view=EXPERIENCE_ENABLED&&stream?experience.view(stream.id,now):null;
-    const output=expansionAlerts.observeSignals({characterKey:key,character:stream?.character?.name??key,streamId:stream?.id??`farm:${key}`,recordingId:view?.recordingId,now,experience:view,netPerHour:character?.totals.hourlyValue??null,financeVerified:false,receipts},global);
+    const{receipts}=cached,view=EXPERIENCE_ENABLED?experience.view(stream.id,now):null;
+    const output=expansionAlerts.observeSignals({ownerKey:key,characterKey:stream.character!.key,character:stream.summary?.characterName??stream.character!.name,streamId:stream.id,recordingId:view?.recordingId,now,experience:view,netPerHour:character?.totals.hourlyValue??null,financeVerified:false,receipts,nameForItem:id=>itemDisplayName(id,localNames.items)},global);
     if(window&&!window.isDestroyed())for(const event of output){if(!EXPERIENCE_ENABLED&&['base-level','job-level','base-90','job-90','exp-idle'].includes(event.type))continue;contents.send('midgard:expansion-notification',event);}
   }
 }
 function observeSnapshot(parsed:ParsedReplay,meta:StableSnapshotMeta):void{
   if(shutdown)return;
   let observationError:unknown;
-  const stream=memory.applyIdentities(live.snapshot()).streams.find(stream=>stream.id===meta.streamId);
+  const character=memory.identityFor(meta.sourcePath,parsed.summary,meta.streamId);
   const recordingId=JSON.stringify([parsed.summary.startedAt,parsed.summary.playerId,parsed.summary.characterName]);
   if(!['invalid','unsupported'].includes(parsed.status))replayClock.observe({streamId:meta.streamId,recordingId,replayElapsedMs:parsed.summary.durationMs,observedAt:Date.parse(meta.observedAt),reset:meta.recordingReset});
   if(EXPERIENCE_ENABLED){
   experience.observe({streamId:meta.streamId,recordingId,events:parsed.events,telemetry:parsed.summary.liveTelemetry,playerId:parsed.summary.playerId,observedAt:Date.now(),reset:meta.recordingReset,complete:!parsed.diagnostics.some(item=>/TRUNCATED|INCOMPLETE/.test(item.code)),liveVerified:false});
-  const selectedTrack=stream?.character&&jobTracks[stream.character.key],experienceView=experience.view(meta.streamId);
+  const selectedTrack=jobTracks[character.key],experienceView=experience.view(meta.streamId);
   if(selectedTrack!==undefined&&(selectedTrack===null?experienceView?.jobTrackSource==='manual':experienceView?.jobTrack!==selectedTrack||experienceView?.jobTrackSource!=='manual'))experience.setJobTrack(meta.streamId,selectedTrack);
   }
-  if(stream?.character)try{expansion.observeReplay(parsed,{...meta,recordingId,includeExperience:EXPERIENCE_ENABLED},stream.character);}catch(error){expansionError=errorText(error);observationError??=error;}
-  const characterKey=stream?.character?.key??`unassigned:${meta.streamId}`;
+  try{expansion.observeReplay(parsed,{...meta,recordingId,includeExperience:EXPERIENCE_ENABLED},character);}catch(error){expansionError=errorText(error);observationError??=error;}
+  const characterKey=character.key;
   const globalPreferences=notifications.getPreferences();
   const effectivePreferences=expansionAlerts.effective(characterKey,globalPreferences);
-  const selectedItems=discordPreferences.allows('selected-item') ?
-    new Set([...globalPreferences.selectedCardIds,...selectedItemIds(effectivePreferences),
-      ...(effectivePreferences.enabled['old-blue-box']?[OLD_BLUE_BOX_ITEM_ID]:[])]) : undefined;
-  let pickups:ObservedPickup[]=[];
-  if(stream?.character)try{
-    pickups=expansion.autoFarm.observe(parsed,{...meta,recordingId,bootstrap:meta.initial,includeReplayHistory:parsed.events.some(event=>event.rawData?.inventoryHistoryReliable===true)},stream.character,id=>localRareCategories.get(id),selectedItems)??[];
+  const selectedItem=(id:number)=>selectedForItemAlerts(id,effectivePreferences,globalPreferences);
+  let pickups:BagPickup[]=[];
+  try{
+    pickups=expansion.autoFarm.observe(parsed,{...meta,recordingId,bootstrap:meta.initial},character,id=>localRareCategories.get(id),(owner,id)=>discordDelivery.correct(owner,id))??[];
   }catch(error){expansionError=errorText(error);observationError??=error;}
-  if(stream?.character)try{expansion.killCount.observe(parsed,{...meta,recordingId},stream.character);}catch(error){expansionError=errorText(error);observationError??=error;}
-  if(stream?.character)try{expansion.huntAnalytics.observe(parsed,{...meta,recordingId},stream.character);}catch(error){expansionError=errorText(error);observationError??=error;}
-  if((EXPERIENCE_ENABLED||SOLO_EXPERIENCE_ENABLED)&&stream?.character)try{expansion.killExperience.observe(parsed,{...meta,recordingId},stream.character);}catch(error){expansionError=errorText(error);observationError??=error;}
-  if(stream?.character)try{expansion.targetHunt.setTargets({monsterIds:notifications.getPreferences().selectedMonsterIds});expansion.targetHunt.observe(parsed,{...meta,recordingId,bootstrap:meta.initial},stream.character);}catch(error){expansionError=errorText(error);observationError??=error;}
-  const alertSnapshot={streamId:meta.streamId,characterKey,character:stream?.character?.name??parsed.summary.characterName??meta.filename,recordingId,recordingContentHash:meta.hash,recordIdentityVerified:parsed.summary.startedAt!==null&&parsed.summary.playerId!==null&&parsed.summary.characterName!==null,events:parsed.events,telemetry:parsed.summary.liveTelemetry,reset:meta.recordingReset||meta.initial,incremental:parsed.incremental?.delta,playerId:parsed.summary.playerId,mapName:parsed.summary.mapName};
-  const discordCharacter=parsed.summary.characterName || (stream?.character?.source==='manual'?stream.character.name:'Karakter');
-  discordEvents.observe(parsed,{streamId:meta.streamId,recordingId,initial:meta.initial,recordingReset:meta.recordingReset},
-    pickups,discordCharacter,discordPreferences.enabled?(kind,message)=>{
-      if(discordPreferences.allows(kind))discordDelivery.enqueue(kind,uiLanguage.text(message));
+  try{expansion.killCount.observe(parsed,{...meta,recordingId},character);}catch(error){expansionError=errorText(error);observationError??=error;}
+  try{expansion.huntAnalytics.observe(parsed,{...meta,recordingId},character);}catch(error){expansionError=errorText(error);observationError??=error;}
+  if(EXPERIENCE_ENABLED||SOLO_EXPERIENCE_ENABLED)try{expansion.killExperience.observe(parsed,{...meta,recordingId},character);}catch(error){expansionError=errorText(error);observationError??=error;}
+  try{expansion.targetHunt.setTargets({monsterIds:notifications.getPreferences().selectedMonsterIds});expansion.targetHunt.observe(parsed,{...meta,recordingId,bootstrap:meta.initial},character);}catch(error){expansionError=errorText(error);observationError??=error;}
+  const alertSnapshot={streamId:meta.streamId,characterKey,character:parsed.summary.characterName??character.name,recordingId,recordingContentHash:meta.hash,recordIdentityVerified:parsed.summary.startedAt!==null&&parsed.summary.playerId!==null&&parsed.summary.characterName!==null,events:parsed.events,telemetry:parsed.summary.liveTelemetry,reset:meta.recordingReset||meta.initial,incremental:parsed.incremental?.delta,playerId:parsed.summary.playerId,mapName:parsed.summary.mapName};
+  const discordCharacter=parsed.summary.characterName || (character.source==='manual'?character.name:'Karakter');
+  const owner={key:bagOwner(parsed.summary,character).key,name:discordCharacter,preferenceKey:characterKey};
+  discordEvents.observe(parsed,{streamId:meta.streamId,recordingId,initial:meta.initial,recordingReset:meta.recordingReset},pickups,discordCharacter,
+    discordPreferences.enabled?{
+      instant:(kind,message)=>discordDelivery.enqueue(kind,uiLanguage.text(message)),
+      map:map=>discordDelivery.map(owner,map),
+      pickup:pickup=>{
+        const kind=discordPreferences.pickupKind(pickup.category,pickup.itemId,selectedItem(pickup.itemId));
+        if(kind)discordDelivery.pickup(owner,kind,pickup);
+      },
     }:undefined);
   for(const pickup of pickups){
-    if(pickup.category==='selected-item')continue;
+    if(pickup.category==='ordinary')continue;
     localRareCategories.set(pickup.itemId,pickup.category);
-    const drop:RareDropEvent={...pickup,streamId:meta.streamId,character:alertSnapshot.character,characterKey,
+    const drop:RareDropEvent={...pickup,category:pickup.category,streamId:meta.streamId,character:alertSnapshot.character,characterKey,
       at:Date.parse(meta.observedAt),
       audio:{volume:effectivePreferences.volume,muted:effectivePreferences.muted,
         useSelectedItemSound:usesSelectedItemSound(pickup.itemId,effectivePreferences,globalPreferences)}};
     if(window&&!window.isDestroyed())contents.send('midgard:rare-drop',drop);
   }
-  if(observationError)throw observationError instanceof Error?observationError:new Error(errorText(observationError));
-  expansionError=null;
-  let farmItems:Map<number,ReturnType<typeof expansion.autoFarm.snapshot>['items'][number]>|undefined;
-  const farmItem=(id:number)=>(farmItems??=new Map(expansion.autoFarm.snapshot().items.map(item=>[item.itemId,item]))).get(id);
-  for(const notification of expansionAlerts.observeLegacy(characterKey,{...alertSnapshot,
-    nameForItem:id=>localItemNames.get(id)??farmItem(id)?.itemName??referenceGameNames.items.get(id),
-    isRareItem:id=>localRareCategories.has(id)||Boolean(farmItem(id)?.rareCategory)},globalPreferences)){
+  if(effectivePreferences.inventoryLootSound && !effectivePreferences.muted && effectivePreferences.volume>0 &&
+    pickups.some(pickup=>pickup.category==='ordinary' && !selectedItem(pickup.itemId)) &&
+    window && !window.isDestroyed()){
+    contents.send('midgard:bag-gain',{streamId:meta.streamId,characterKey,volume:effectivePreferences.volume});
+  }
+  for(const notification of expansionAlerts.observeLegacy(characterKey,{...alertSnapshot,pickups},globalPreferences)){
     if(notification.itemId===GLASS_BEAD_ITEM_ID&&memory.sounds['glass-bead'])notification.soundKind='glass-bead';
     emitNotification(notification);
   }
   for(const notification of monsterAlerts.observe(alertSnapshot,effectivePreferences))emitNotification({...notification,audio:{volume:effectivePreferences.volume,muted:effectivePreferences.muted}});
+  if(observationError)throw observationError instanceof Error?observationError:new Error(errorText(observationError));
+  expansionError=null;
   expansionSignals();
   schedulePublish();
 }
@@ -322,10 +352,10 @@ function registerIpc():void{
     if(typeof height!=='number')throw new Error('Görev çubuğu detay yüksekliği geçersiz.');
     taskbarWindow.setDetailHeight(height);
   });
-  handle('midgard:taskbar-set',active=>{
+  handle('midgard:taskbar-set',async active=>{
     if(typeof active!=='boolean')throw new Error('Görev çubuğu modu seçimi geçersiz.');
     if (active) taskbarWindow.setRows(groupLiveSources(memory.applyIdentities(live.snapshot()).streams).size);
-    const result = taskbarWindow.set(active);
+    const result = await taskbarWindow.set(active);
     if (result) schedulePublish();
     return result;
   });
@@ -437,13 +467,10 @@ function registerIpc():void{
     expansion.killExperience.setDeathPenalty(value);return publish();
   });
   handle('midgard:catalog-search',query=>expansion.searchCatalog(query as CatalogSearch));
-  handle('midgard:catalog-import',async()=>{const selection=await openLocalizedDialog({title:'İzinli oyun verisi paketi seç',properties:['openFile'],filters:[{name:'Kaynak ve lisans bilgili veri paketi',extensions:['json','csv']}]});if(!selection.canceled&&selection.filePaths[0]){
-    expansion.importCatalog(await readCatalogPackage(await realpath(selection.filePaths[0])));
-    refreshLocalMonsterNames();
-  }return publish();});
+  handle('midgard:catalog-import',async()=>{const selection=await openLocalizedDialog({title:'İzinli oyun verisi paketi seç',properties:['openFile'],filters:[{name:'Kaynak ve lisans bilgili veri paketi',extensions:['json','csv']}]});if(!selection.canceled&&selection.filePaths[0]){expansion.importCatalog(await readCatalogPackage(await realpath(selection.filePaths[0])));refreshLocalNames();}return publish();});
   handle('midgard:exp-calibrate',input=>{if(!input||typeof input!=='object'||Array.isArray(input)||!memory.applyIdentities(live.snapshot()).streams.some(stream=>stream.id===(input as {streamId?:unknown}).streamId))throw new Error('Kalibrasyon için açık bir karakter seçin.');experience.calibrate(input as Parameters<ExperienceTracker['calibrate']>[0]);return publish();});
   handle('midgard:exp-job-track',(streamId,track)=>{const stream=memory.applyIdentities(live.snapshot()).streams.find(stream=>stream.id===streamId);if(typeof streamId!=='string'||!stream?.character||track!==null&&!['novice','first','second'].includes(String(track)))throw new Error('Geçersiz karakter veya meslek sınıfı.');experience.setJobTrack(streamId,track as 'novice'|'first'|'second'|null);jobTracks[stream.character.key]=track as 'novice'|'first'|'second'|null;expansion.setSetting('job-tracks',jobTracks);return publish();});
-  handle('midgard:character-alerts',(key,config)=>{if(typeof key!=='string')throw new Error('Karakter kimliği gerekli.');expansionAlerts.configure(key,config);expansion.setSetting('character-alerts',expansionAlerts.preferences());expansionSignals();return publish();});
+  handle('midgard:character-alerts',(key,config)=>{if(typeof key!=='string')throw new Error('Karakter kimliği gerekli.');expansionAlerts.configure(key,config);expansion.setSetting('character-alerts',expansionAlerts.preferences());discordDelivery.settingsChanged(false);expansionSignals();return publish();});
   handle('midgard:live-add-files',async()=>{
     const selected=await openLocalizedDialog({title:'Takip edilecek mevcut Replay dosyalarını seç',properties:['openFile','multiSelections'],filters:[{name:'Ragnarok Replay',extensions:['rrf']}]});
     if(!selected.canceled){await loadNamesFor(selected.filePaths);await live.addFiles(selected.filePaths);await savePreferences();}return publish();
@@ -471,7 +498,7 @@ function registerIpc():void{
     memory.assign(stream.sourcePath,input as ManualCharacterInput|null);await savePreferences();return publish();
   });
   handle('midgard:alert-target-names', () =>
-    referenceGameNames.alertTargets(localItemNames,localRareCategories,expansion.catalogItemNames(),localMonsterNames));
+    referenceGameNames.alertTargets(installedItemNames,localRareCategories,expansion.catalogItemNames(),localNames.monsters));
   handle('midgard:alert-preferences',async patch=>{
     const changes=patch as Parameters<NotificationEngine['setPreferences']>[0];
     validateAlertPreferences(changes);
@@ -538,13 +565,15 @@ async function showStartupError(error:unknown):Promise<void>{
   window.show();window.focus();
 }
 async function createStartupWindow():Promise<void>{
-  window=new BaseWindow({width:1480,height:980,minWidth:1100,minHeight:720,backgroundColor:'#101710',title:uiLanguage.text('MIDGARD LIVE — Hazırlanıyor'),icon:path.join(__dirname,'../build/icon.png'),show:false});
-  const view=new WebContentsView({webPreferences:{preload:path.join(__dirname,'preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true,webSecurity:true,spellcheck:false,partition}});
+  const size = mainWindowSize(screen.getPrimaryDisplay().workArea);
+  window=new BaseWindow({...size,backgroundColor:'#101710',title:uiLanguage.text('MIDGARD LIVE — Hazırlanıyor'),icon:path.join(__dirname,'../build/icon.png'),show:false});
+  const view=new WebContentsView({webPreferences:{preload:path.join(__dirname,'preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true,webSecurity:true,partition}});
   contents=view.webContents;
   ipcMain.on('midgard:startup-close',event=>{
     if(startupFinished && event.sender===contents && event.senderFrame===contents.mainFrame && event.senderFrame.url===startupUrl)app.quit();
   });
-  window.removeMenu();contents.setWindowOpenHandler(()=>({action:'deny'}));
+  if (process.platform !== 'darwin') window.removeMenu();
+  contents.setWindowOpenHandler(()=>({action:'deny'}));
   taskbarWindow=new TaskbarWindow(window,view,()=>uiLanguage.value);
   contents.on('will-navigate',(event,url)=>{if(url!==pageUrl&&url!==startupUrl)event.preventDefault();});
   contents.on('will-attach-webview',event=>event.preventDefault());
@@ -584,17 +613,23 @@ app.whenReady().then(async()=>{
   sceneDurations=readSceneDurations(expansion.getSetting('taskbar-scene-durations'));
   financeViewSettings=new FinanceViewSettings(expansion);
   discordPreferences=new DiscordPreferences(expansion,safeStorage);
-  discordDelivery=new DiscordDelivery(discordPreferences);
+  discordDelivery=new DiscordDelivery(discordPreferences,fetch,{
+    prices:()=>expansion.farmPriceMap(),
+    language:()=>uiLanguage.value,
+    itemFilterFor:key=>{
+      const global=notifications.getPreferences(),effective=expansionAlerts.effective(key,global);
+      return (category,id)=>discordPreferences.pickupKind(category,id,selectedForItemAlerts(id,effective,global))!==null;
+    },
+  });
   killViewSettings=new KillViewSettings(expansion);
   liveViewSettings=new LiveViewSettings(expansion);
   const snapshotDirectory=app.isPackaged?(process.env.PORTABLE_EXECUTABLE_DIR||path.dirname(process.execPath)):app.getAppPath();
   setReferenceNameSnapshot(await loadLocalNameSnapshot(path.join(snapshotDirectory,'game-names.local.json')));
-  calculatorMonsterNames=(await loadCalculatorMonsterNames(path.join(app.getPath('desktop'),'Ragnarok Calculator'))).names;
-  refreshLocalMonsterNames();
-  monsterAlerts=new MonsterDeathAlertEngine(loaded.preferences.alerts,{nameForMonster:(id,observedName)=>
-    localMonsterNames.get(id)??observedName??expansion.killCount.snapshot().monsters.find(monster=>monster.monsterId===id)?.monsterName??referenceGameNames.monsters.get(id)});
+  installedMonsterNames=(await loadCalculatorMonsterNames(path.join(app.getPath('desktop'),'Ragnarok Calculator'))).names;
+  refreshLocalNames();
+  monsterAlerts=new MonsterDeathAlertEngine(loaded.preferences.alerts,{nameForMonster:id=>monsterDisplayName(id,localNames.monsters)});
   const savedTracks=expansion.getSetting('job-tracks');if(savedTracks&&typeof savedTracks==='object'&&!Array.isArray(savedTracks))jobTracks=Object.fromEntries(Object.entries(savedTracks).filter(([key,track])=>key.length<=512&&(track===null||['novice','first','second'].includes(String(track))))) as typeof jobTracks;
-  live=new LiveController({workerPath:path.join(__dirname,'parser-worker.cjs'),onUpdate:schedulePublish,onSnapshot:observeSnapshot});
+  live=new LiveController({names:localNames,workerPath:path.join(__dirname,'parser-worker.cjs'),onUpdate:schedulePublish,onSnapshot:observeSnapshot});
   for(const[kind,file]of Object.entries(memory.preferences.soundPaths)){if(!EXPERIENCE_ENABLED&&kind==='level')continue;try{memory.sounds[kind as AlertKind]=await readMemorySound(file!);}catch{preferenceError='Önceden seçilen ses dosyalarından biri okunamadı. İlgili bildirim için tekrar ses seçebilirsin.';}}
   if(!memory.sounds['old-blue-box'])try{memory.sounds['old-blue-box']=await readLootChimeSound();}catch{preferenceError='MIDGARD ganimet çanı yüklenemedi. Old Blue Box için Ses seç ile başka bir dosya seçebilirsin.';}
   if(EXPERIENCE_ENABLED&&memory.preferences.gameLevelSound)try{const reference=memory.preferences.gameLevelSound;const sound=await readRagnarokLevelSound(reference.archivePath,reference.entry);memory.sounds.level={name:sound.name,dataUrl:sound.dataUrl};}catch(error){preferenceError=errorText(error);}

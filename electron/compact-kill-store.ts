@@ -1,3 +1,4 @@
+import {referenceGameNames} from './reference-game-names';
 import type {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
 import path from 'node:path';
@@ -7,7 +8,6 @@ import type {KillCountState,KillCountStatus,KillCountTimeBasis,KillCountTotals,K
 import {isKillDailySelectableDate,killDailyDate,killDailyBounds,shiftKillDailyDate,type KillDailyState} from '../src/shared/kill-daily';
 import {replayClockBasis} from '../src/shared/replay-clock-basis';
 import {ownDamageEventSql} from './own-damage-query';
-import {referenceGameNames} from './reference-game-names';
 
 export const COMPACT_KILL_SCHEMA=`
  CREATE TABLE IF NOT EXISTS compact_kill_characters(character_key TEXT PRIMARY KEY,character_name TEXT NOT NULL,status TEXT NOT NULL);
@@ -94,7 +94,7 @@ const MAX_SOURCES=256,MAX_FRONTIER=1024,MAX_RECENT=4096;
 const keyOf=(recording:string,event:ReplayEvent)=>hash(JSON.stringify([recording,event.timestamp,event.targetId,event.monsterId]));
 function totals(count:number,duration:number,types:number,basis:KillCountTimeBasis):KillCountTotals{return{totalKills:null,confirmedPersonalKills:0,observedDeaths:count,unknownDeaths:count,killsPerHour:null,knownKillsPerHour:count>0&&duration>0?0:null,durationMs:duration,monsterTypes:types,uncertain:count>0,range:{min:0,max:count},timeBasis:basis};}
 function projectMonsters(rows:Row[],duration:number,basis:KillCountTimeBasis,names:Map<number,string>):KillCountMonster[]{
- const groups=new Map<number,{count:number;name:string|null}>();for(const row of rows){const id=Number(row.monster_id),value=groups.get(id)??{count:0,name:null};value.count+=Number(row.count);if(row.monster_name!==null)value.name=String(row.monster_name);groups.set(id,value);}
+ const groups=new Map<number,{count:number;name:string|null}>();for(const row of rows){const id=Number(row.monster_id),value=groups.get(id)??{count:0,name:null};value.count+=Number(row.count);if(typeof row.monster_name==='string' && row.monster_name && !row.monster_name.includes('�'))value.name=String(row.monster_name);groups.set(id,value);}
  return[...groups].sort(([a],[b])=>a-b).map(([monsterId,value])=>({monsterId,monsterName:names.get(monsterId)??value.name??referenceGameNames.monsters.get(monsterId)??`Canavar #${monsterId}`,lastKilledAt:null,totals:totals(value.count,duration,1,basis)}));
 }
 

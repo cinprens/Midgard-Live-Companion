@@ -14,6 +14,11 @@ const api: DesktopAPI = {
   getDiscordSettings: () => ipcRenderer.invoke('midgard:discord-get'),
   setDiscordSettings: patch => ipcRenderer.invoke('midgard:discord-set',patch),
   testDiscordNotification: () => ipcRenderer.invoke('midgard:discord-test'),
+  onBagGain(callback) {
+    const listener = (_:Electron.IpcRendererEvent, event:Parameters<typeof callback>[0]) => callback(event);
+    ipcRenderer.on('midgard:bag-gain',listener);
+    return () => ipcRenderer.removeListener('midgard:bag-gain',listener);
+  },
   onRareDrop(callback) {
     const listener = (_: Electron.IpcRendererEvent, drop: import('../src/shared/rare-drop').RareDropEvent) => callback(drop);
     ipcRenderer.on('midgard:rare-drop', listener);

@@ -2,11 +2,13 @@
 
 [English](README.md) · **Türkçe** · [GitHub Releases üzerinden Windows sürümleri](https://github.com/cinprens/Midgard-Live-Companion/releases)
 
-Ragnarok Zero Global / Skadi için Windows masaüstü takip aracı. Birden fazla karakterin Replay kaydını birlikte izler. Görev çubuğu modunda her karakterin son ganimetlerini, gün içindeki adetlerini, çanta ağırlığını ve Replay’de görülen Zeny hareketlerini gösterir.
+Ragnarok Zero Global / Skadi sunucusunda macOS ve Windows üzerinde çalışan masaüstü takip aracı. Birden fazla karakterin Replay kaydını birlikte izler. Görev çubuğu modunda her karakterin son ganimetlerini, gün içindeki adetlerini, çanta ağırlığını ve Replay’de görülen Zeny hareketlerini gösterir.
 
 Varsayılan ayarlarla Replay takibi çevrimdışı çalışır. Katalog uygulamanın içinde gelir. Replay, ayarlar, sesler ve karakter kayıtları bilgisayarda işlenir. İsteğe bağlı Discord bildirimleri açıldığında seçtiğin olaylar karakter adıyla kanalına gönderilir.
 
 ![Görev çubuğunda ağırlık eşiğine ulaşan karakter](docs/images/taskbar-weight.png)
+
+Mac veya Windows üzerinde kaynak koddan başlatmak için aşağıdaki kurulum adımlarını izleyebilirsin. [Kaynaktan çalıştırma](#kaynaktan-çalıştırma)
 
 ## İndirme ve dil seçimi
 
@@ -28,21 +30,31 @@ Av Ekibi panelinin başlığını sürükleyerek konumunu değiştirebilir, rapt
 
 **Bildirim ayarları → Discord Entegrasyonu** bölümünde kanalınızın webhook adresini yapıştırıp kaydedin. **Test Bildirimi Gönder** düğmesi kanala bir deneme mesajı yollar. İstediğiniz olayları seçip **Discord bildirimlerini etkinleştir** seçeneğini açın. İlk kurulumda tüm gönderimler kapalıdır.
 
-Midgard Live, kayıt sahibinin ölümü, sunucunun bildirdiği bağlantı kesintisi, Base ve Job seviye artışı, harita değişimi ve doğrulanmış kart, kostüm veya seçili eşya kazanımları için bildirim gönderebilir. Eşya seçimlerini mevcut genel ve karaktere özel bildirim kurallarından okur. Kayıt açılırken geçmiş olaylar sessizce işlenir.
+Etkinleştirdiğin ölüm, bağlantı kesintisi ve Base/Job seviye artışı bildirimleri hemen gönderilir. Doğrulanmış ganimetler ve seçili harita geçişleri, ilk olaydan itibaren seçtiğin 3, 5, 10 veya 15 dakikalık dönemde tek ekip raporunda toplanır. Raporda karakterlerin aldığı eşya adetleri ve Finans fiyatlarıyla hesaplanabilen değer görünür.
 
-Webhook adresi işletim sisteminin güvenli deposuyla şifrelenir. Replay analizi bilgisayarınızda çalışır. Gönderim kuyruğu yalnız bellekte tutulur. Discord istek sınırı bildirdiğinde kuyruk bekler. İki dakika içinde gönderilemeyen mesajların süresi dolar. Teslim sonucu belirsiz bir isteği tekrarlamak aynı mesajı iki kez gönderebileceği için uygulama o isteği tekrar göndermez.
+Webhook adresi işletim sisteminin güvenli deposuyla şifrelenir. Bekleyen rapor uygulama kapanana kadar bellekte kalır. Her kullanıcı kendi kanalının webhook adresini ayarlardan girer.
 
 ## Kaynaktan çalıştırma
 
-Windows x64, Node.js 24 ve npm ile proje klasöründe çalıştır:
+Node.js 24 LTS, npm ve Git kurulu olmalı. Mac’te Terminal’i, Windows x64’te PowerShell’i açıp depoyu klonla.
 
-```powershell
-npm.cmd ci
-npm.cmd run build
-npm.cmd start
+```sh
+git clone https://github.com/cinprens/Midgard-Live-Companion.git
+cd Midgard-Live-Companion
 ```
 
-İlk kurulum, bağımlılıkları ve Electron’u internetten indirir. Geliştirme sırasında canlı arayüz güncellemeleri için `npm.cmd run dev` kullanabilirsin.
+| Adım | macOS Terminal | Windows PowerShell |
+| --- | --- | --- |
+| Kilitli bağımlılıkları kur | `npm ci` | `npm.cmd ci` |
+| Masaüstü uygulamasını derle | `npm run build` | `npm.cmd run build` |
+| Uygulamayı başlat | `npm start` | `npm.cmd start` |
+| Otomatik testleri çalıştır | `npm test` | `npm.cmd test` |
+
+İlk kurulum sisteme uygun bağımlılıkları ve Electron’u indirir. Mac’te klonlanan klasördeki `MIDGARD-LIVE-Mac.command` dosyasını da açabilirsin. Geliştirme modu için Mac’te `npm run dev`, Windows’ta `npm.cmd run dev` kullan. Oyun Windows’ta çalışıyorsa Replay paylaşımını Mac’te Finder ile bağla ve Canlı takip ekranında bu klasörü seç.
+
+Çanta, bildirim, EXP ve ekran değişikliklerinin ayrıntıları için [9 Aralık değişiklik notlarını](docs/CHANGELOG-2026-12-09.md) aç.
+
+Her iki sistemde kaynak kurulumu, testler, derleme ve örnek Replay ile masaüstü kontrolü için GitHub Actions üzerinden **Source build on macOS and Windows → Run workflow** seçilebilir.
 
 ## Test ve Windows paketi
 

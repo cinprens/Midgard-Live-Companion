@@ -381,8 +381,10 @@ export class IncrementalReplayParser {
     return{...this.totals,...this.metadata,durationMs,killsPerHour:this.totals.observedDeaths*perHour,
       monsters:[...this.monsters.values()].map(row=>({...row,killsPerHour:row.observedDeaths*perHour})).sort((a,b)=>b.observedDeaths-a.observedDeaths||b.damage-a.damage),
       timeline:[...this.buckets.values()].map(row=>({...row})).sort((a,b)=>a.minute-b.minute),
-      liveTelemetry:{...this.telemetry,weightPercent:this.telemetry.weight!==null&&this.telemetry.maxWeight!==null&&this.telemetry.maxWeight>0?this.telemetry.weight/this.telemetry.maxWeight*100:null},
+      liveTelemetry:{...this.telemetry,...(this.telemetry.levelRuns && {levelClockMs:this.lastTime}),
+        weightPercent:this.telemetry.weight!==null&&this.telemetry.maxWeight!==null&&this.telemetry.maxWeight>0?this.telemetry.weight/this.telemetry.maxWeight*100:null},
       itemObservations:{...this.itemTotals,personalDropCount:null,confidence:'observed-only',items:[...this.items.values()].map(row=>({...row})).sort((a,b)=>b.obtainedQuantity-a.obtainedQuantity||b.groundQuantity-a.groundQuantity||a.itemId-b.itemId)},
+      inventory:this.inventory.currentItems(),
       inventoryFlow:{...this.inventory.summary([]),...this.inventoryTotals}};
   }
   private output(events:ReplayEvent[],recordingStart:boolean):ParsedReplay{

@@ -91,7 +91,9 @@ async function readCatalog(requested:string,equipment:boolean):Promise<LocalItem
 /** Reads data from the sibling System folder of a granted Replay source. */
 export async function loadLocalItemCatalog(sourcePath:string):Promise<LocalItemCatalog>{
   if(path.extname(sourcePath).toLowerCase()!=='.rrf'||path.basename(path.dirname(sourcePath)).toLowerCase()!=='replay')return emptyCatalog();
-  const dir=path.resolve(path.dirname(sourcePath),'..','System');
+  const root=await realpath(path.resolve(path.dirname(sourcePath),'..')).catch(()=>null);
+  if(!root)return emptyCatalog();
+  const dir=path.join(root,'System');
   const [language,equipment]=await Promise.all([readCatalog(path.join(dir,'iteminfo_enUS.lub'),false),readCatalog(path.join(dir,'itemInfo_data.lub'),true)]);
   const categories=new Map(language.categories);
   for(const [id,kind] of equipment.categories)categories.set(id,kind);

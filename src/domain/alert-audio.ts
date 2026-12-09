@@ -1,7 +1,8 @@
 import type { AlertKind, AlertPreferences, SoundChoice } from '../shared/types';
 import type {RareSoundTarget} from '../shared/rare-drop-sounds';
 
-type PlaybackKind = AlertKind | 'rare-card' | 'rare-costume';
+type NotificationTone = AlertKind | 'bag-gain';
+type PlaybackKind = NotificationTone | 'rare-card' | 'rare-costume';
 
 /** Bounded playback only; audio and decoded buffers remain in memory. */
 export class AlertAudio {
@@ -9,7 +10,7 @@ export class AlertAudio {
   private buffers = new Map<AlertKind, AudioBuffer>();
   private active = new Set<AudioScheduledSourceNode>();
   private generation = new Map<AlertKind, number>();
-  private waiting = new Set<AlertKind>();
+  private waiting = new Set<NotificationTone>();
   private resuming: Promise<void> | null = null;
   private disposed = false;
   constructor(private readonly onReadyChange?: (ready: boolean) => void) {}
@@ -33,9 +34,9 @@ export class AlertAudio {
     return this.ready;
   }
   get ready(): boolean { return this.context?.state === 'running'; }
-  async notify(kind: AlertKind, readPreferences: () => AlertPreferences): Promise<boolean> {
+  async notify(kind: NotificationTone, readPreferences: () => AlertPreferences): Promise<boolean> {
     const preferences = readPreferences();
-    if (this.disposed || preferences.muted || !preferences.volume) return false;
+    if (this.disposed || preferences.muted || !preferences.volume || kind==='bag-gain' && !preferences.inventoryLootSound) return false;
     if (this.ready) return this.play(kind, preferences);
     // Coalesce bursts while Windows restores the output device.
     if (this.waiting.has(kind)) return false;
@@ -96,8 +97,9 @@ export class AlertAudio {
     if (failed) onFallback?.();
     return this.playBuffer(target.category === 'card' ? 'rare-card' : 'rare-costume', readPreferences(), buffer);
   }
-  play(kind: AlertKind, preferences: AlertPreferences): boolean {
-    return this.playBuffer(kind, preferences, this.buffers.get(kind));
+  play(kind: NotificationTone, preferences: AlertPreferences): boolean {
+    if(kind==='bag-gain' && !preferences.inventoryLootSound) return false;
+    return this.playBuffer(kind, preferences, kind==='bag-gain'?undefined:this.buffers.get(kind));
   }
   private playBuffer(kind: PlaybackKind, preferences: AlertPreferences, buffer?: AudioBuffer): boolean {
     if (!this.ready || preferences.muted || preferences.volume === 0) return false;
@@ -110,7 +112,7 @@ export class AlertAudio {
       this.active.clear();
     }
     const gain = context.createGain();
-    gain.gain.value = preferences.volume / 100 * .65;
+    gain.gain.value = preferences.volume / 100 * (kind==='bag-gain' ? .28 : .65);
     gain.connect(context.destination);
     if (buffer) {
       const source = context.createBufferSource(); source.buffer = buffer; source.connect(gain);
@@ -121,7 +123,7 @@ export class AlertAudio {
     const notes: Record<PlaybackKind, number[]> = {
       death: [330, 262, 196], weight: [440, 440, 523], card: itemTone, 'glass-bead': itemTone, 'old-blue-box': itemTone,
       city: [523, 659, 523], level: [523, 659, 784, 1047], monster:[784,587,784],
-      'rare-card': [659, 880, 1109, 1319], 'rare-costume': [784, 988, 1175, 1568],
+      'bag-gain': [880], 'rare-card': [659, 880, 1109, 1319], 'rare-costume': [784, 988, 1175, 1568],
     };
     const start = context.currentTime;
     notes[kind].forEach((frequency, i) => {

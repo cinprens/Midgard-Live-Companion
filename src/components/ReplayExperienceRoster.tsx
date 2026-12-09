@@ -3,6 +3,7 @@ import {ChevronDown, Crown, FileVideo, FolderOpen, ScrollText} from 'lucide-reac
 import {intervalForReplayCharacter, replayExperienceCharacters, type ReplayExpCharacter} from '../domain/replay-experience';
 import type {ReplayExperienceInterval} from '../domain/replay-experience-comparison';
 import {liveStatusPresentation} from '../domain/live-presentation';
+import {duration} from '../domain/analytics';
 import {replayTrackAtCap} from '../domain/skadi-level-cap';
 import {liveAppearanceForCharacter} from '../shared/live-appearance';
 import type {LiveViewPreferences} from '../shared/live-view';
@@ -41,29 +42,39 @@ function ExperienceTrack({row, kind, interval}: {row:ReplayExpCharacter; kind:ty
   const classId = kind==='job' && telemetry?.timedExp?.job?.reset ? null : telemetry?.jobClassId ?? row.point?.jobClassId;
   const atCap = replayTrackAtCap(kind, track.level, row.startedAt, classId);
   const net = interval?.[kind];
-  const source = track.observedGain !== null ? 'award' : track.balanceChange !== null ? 'balance' : net != null ? 'interval' : 'unknown';
-  const gain = track.observedGain ?? track.balanceChange ?? net;
-  const caption = {award:'Bu kayıttaki ödül', balance:'Bu kayıttaki net', interval:'İki kayıt arası net', unknown:'Kazanım bekleniyor'}[source];
+  const timing = track.timing;
+  const source = track.observedGain !== null ? 'award' : track.balanceChange !== null ? 'balance' : timing?.floor != null ? 'threshold' : net != null ? 'interval' : 'unknown';
+  const gain = track.observedGain ?? track.balanceChange ?? timing?.floor ?? net;
+  const caption = {award:'Bu kayıttaki ödül', balance:'Bu kayıttaki net', threshold:'Kayıt başından son eşiğe', interval:'İki kayıt arası net', unknown:'Seviye veya EXP bildirimi bekleniyor'}[source];
   const period = source === 'interval' && interval ? `${replayTime(interval.before.startedAt)} → ${replayTime(interval.after.startedAt)}` : undefined;
   const progressSource = progress?.source === 'last-balance' ? 'Son bakiye' : 'Kayıt başı';
   return <section className="replay-exp-track" aria-label={label+' EXP'} data-exp-track={kind}>
     <header><h3>{label} EXP</h3>{track.level !== null && <span>Sv. {number.format(track.level)}</span>}</header>
     <div className="replay-exp-gainline" title={period}>
-      <strong data-exp-gain={source}>{gain == null ? '—' : signed.format(gain)}</strong><span>{caption}</span>
+      <strong data-exp-gain={source}>{source === 'threshold' && '≥ '}{gain == null ? '—' : signed.format(gain)}</strong><span>{caption}</span>
     </div>
     {atCap ? <span className="replay-exp-at-cap" data-exp-at-cap={kind}><Crown size={14} aria-hidden="true"/>Seviye sınırında</span>
     : progress ? <div className="replay-exp-progress" data-exp-progress={progress.source}>
       <div><span>{progressSource}{progress.level !== track.level ? ` · Sv. ${progress.level}` : ''} <em>{amount(progress.balance)}</em></span><b>{`%${percent.format(progress.percent)}`}</b></div>
       <progress value={progress.balance} max={progress.required} aria-label={`${row.name} ${label} · ${progressSource}`}/>
       <div><span>Seviyeye kalan{progress.requirementSource==='official' && <small className="replay-exp-requirement-source"> · GNJOY tablosu</small>}</span><strong data-exp-remaining>{amount(progress.remaining)}</strong></div>
-    </div> : <div className="replay-exp-no-progress"><span>Seviyeye kalan</span><strong data-exp-remaining>—</strong></div>}
+    </div> : !timing && <div className="replay-exp-no-progress"><span>Seviyeye kalan</span><strong data-exp-remaining>—</strong></div>}
+    {timing && <dl className="replay-exp-timing">
+      <div><dt>{timing.durationMs === null ? 'Seviye bildirimi · Replay zamanı' : timing.partial ? 'Kayıt başından seviye atlamaya' : 'İki seviye arası süre'}</dt>
+        <dd>{timing.durationMs !== null && <small>{timing.level - 1} → {timing.level} · </small>}{duration(timing.durationMs ?? timing.atMs)}</dd></div>
+      {timing.perHour !== null && <div><dt>Eşikten hesaplanan tempo</dt><dd>{number.format(Math.round(timing.perHour))} EXP/sa</dd></div>}
+      {timing.awardsBetween !== null && <div><dt>Bu aralıkta okunan ödül</dt><dd>{signed.format(timing.awardsBetween)}</dd></div>}
+      {timing.awardsSince !== null && <div><dt>Son bildirimden sonra okunan ödül</dt><dd>{signed.format(timing.awardsSince)}</dd></div>}
+      {timing.projectedPercent !== null && <div><dt>Süreye göre tahmini ilerleme</dt><dd>≈ %{percent.format(Math.min(99.9,timing.projectedPercent))}</dd></div>}
+      {timing.awaitingLevel && <div><dt>Sonraki seviye bildirimi bekleniyor</dt></div>}
+    </dl>}
   </section>;
 }
 
 function ExperienceCard({row, interval, view}: {row:ReplayExpCharacter; interval?:ReplayExperienceInterval; view?:LiveViewPreferences}) {
   const appearance = liveAppearanceForCharacter(view?.appearanceByCharacter, row.key);
   const status = row.stream ? liveStatusPresentation(row.stream) : {label:'Arşiv',tone:'waiting',description:'Takip edilen klasördeki son Replay başlangıcı.'};
-  const showsInterval = interval && kinds.some(kind => interval[kind] !== null && row[kind].observedGain === null && row[kind].balanceChange === null);
+  const showsInterval = interval && kinds.some(kind => interval[kind] !== null && row[kind].observedGain === null && row[kind].balanceChange === null && row[kind].timing?.floor == null);
   const readings: {label:string; base:number|null; job:number|null; signed?:boolean}[] = [
     {label:'Başlangıç bakiyesi',base:row.base.startingBalance,job:row.job.startingBalance},
     {label:'Son okunan bakiye',base:row.base.currentBalance,job:row.job.currentBalance},

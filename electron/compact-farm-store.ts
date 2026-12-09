@@ -1,7 +1,11 @@
+import {bagOwner} from '../src/shared/bag-owner';
+import {referenceGameNames} from './reference-game-names';
+import {itemDisplayName} from '../src/shared/replay-names';
 import type {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
 import path from 'node:path';
-import {inventoryConfirmationTime,isVerifiedLootIncoming,type ParsedReplay,type ReplayEvent} from '../src/parser';
+import {inventoryConfirmationTime,type ParsedReplay,type ReplayEvent} from '../src/parser';
+import {verifiedBagIncrease} from '../src/parser/inventory';
 import {rareDropCategory,type RareDropCategory} from '../src/shared/rare-drop';
 import type {CharacterIdentity,LiveStreamState,LiveStreamStatus,RecentLootSummary} from '../src/shared/types';
 import type {AutoFarmCharacter,AutoFarmCorrectionPreview,AutoFarmItem,AutoFarmPrice,AutoFarmState,AutoFarmStatus,AutoFarmTimeBasis,AutoFarmTotals,FarmPriceInput} from '../src/shared/auto-farm';
@@ -9,7 +13,6 @@ import type {FinanceDailyState} from '../src/shared/finance-daily';
 import {isKillDailySelectableDate,killDailyBounds,killDailyDate,shiftKillDailyDate} from '../src/shared/kill-daily';
 import {replayClockBasis} from '../src/shared/replay-clock-basis';
 import {unionFarmMilliseconds,type AutoFarmObservation} from './auto-farm-store';
-import {referenceGameNames} from './reference-game-names';
 
 export const COMPACT_FARM_SCHEMA=`
 CREATE TABLE IF NOT EXISTS compact_farm_characters(character_key TEXT PRIMARY KEY,character_name TEXT NOT NULL,status TEXT NOT NULL,time_basis TEXT NOT NULL);
@@ -94,10 +97,12 @@ export function migrateCompactFarm(db:DatabaseSync):CompactFarmMigrationMetrics{
 
 class CompactFarmView{
   protected names=new Map<number,string>();
+  private nameRevision=0;
+  protected viewRevision(){return Number(readMeta(this.db,'revision')??0)+this.nameRevision;}
   private categories:ReadonlyMap<number,'card'|'costume'>=new Map();
   setRareCategories(categories:ReadonlyMap<number,'card'|'costume'>){this.categories=categories;}
   constructor(protected db:DatabaseSync){}
-  setLocalItemNames(names:Map<number,string>):void{this.names=new Map(names);}
+  setLocalItemNames(names:Map<number,string>):void{this.names=new Map(names);this.nameRevision++;}
   protected catalogLookup(){
     return exists(this.db,'item_database')?this.db.prepare('SELECT name,category FROM item_database WHERE item_id=? ORDER BY rowid DESC LIMIT 1'):null;
   }
@@ -112,7 +117,7 @@ class CompactFarmView{
       const entry=lookup?.get(itemId),kind=String(entry?.category??'').trim().toLowerCase();
       const saved=row.rare_category;
       const rareCategory=saved==='card'||saved==='costume'?saved:this.categories.get(itemId)??(kind==='card'||kind==='costume'?kind:undefined);
-      return {itemId,itemName:String(entry?.name??row.name??this.names.get(itemId)??referenceGameNames.items.get(itemId)??`Eşya #${itemId}`),quantity,unitPrice,value:unitPrice===null?null:unitPrice*quantity,sourceLabel:'Çantaya gelen eşya',...(rareCategory?{rareCategory}:{})};
+      return {itemId,itemName:itemDisplayName(itemId,this.names,entry?.name ?? referenceGameNames.items.get(itemId) ?? row.name),quantity,unitPrice,value:unitPrice===null?null:unitPrice*quantity,sourceLabel:'Çantaya gelen eşya',...(rareCategory?{rareCategory}:{})};
     });
   }
   protected duration(day:string,key:string|null){const row=this.db.prepare('SELECT * FROM compact_farm_durations WHERE character_key=? AND day=?').get(key??'',day);return{durationMs:Number(row?.duration_ms??0),partial:Number(row?.partial??0)!==0,timeBasis:(row?.time_basis??'replay-start') as AutoFarmTimeBasis};}
@@ -123,8 +128,7 @@ class CompactFarmView{
   protected characters(day:string|null,prices:AutoFarmPrice[]):AutoFarmCharacter[]{return this.db.prepare('SELECT * FROM compact_farm_characters ORDER BY rowid').all().map(row=>{const characterKey=String(row.character_key),items=this.items(day,characterKey,prices),available=day!==null||items.length>0;return{characterKey,characterName:String(row.character_name),sessionId:null,status:row.status as AutoFarmStatus,available,items,totals:this.totals(items,day??'*',characterKey,available)};});}
 }
 interface RecentReceipt{id:string;itemId:number;amount:number;day:string;name:string|null;timestamp:number;streamId:string;packetOrder:number;}
-export interface RarePickup {id:string;itemId:number;itemName:string;quantity:number;category:RareDropCategory}
-export type ObservedPickup = RarePickup | (Omit<RarePickup,'category'> & {category:'selected-item'});
+import type {BagPickup} from '../src/shared/auto-farm';
 interface StreamLoot {characterKey:string;recording:string;source:string;receipts:RecentReceipt[];settled:RecentReceipt[];}
 const RECENT_PICKUP_COUNT=3;
 const newestFirst=(a:RecentReceipt,b:RecentReceipt)=>b.timestamp-a.timestamp || b.packetOrder-a.packetOrder;
@@ -137,7 +141,7 @@ export class CompactAutoFarmStore extends CompactFarmView{
   private lastByStream=new Map<string,StreamLoot>();
   private runtime=new Map<string,Runtime>();
   private sources=new Map<string,string>();
-  private alerts:{characterKey:string;id:string;itemId:number;quantity:number;rareCategory?:RareDropCategory}[]=[];
+  private alerts:{characterKey:string;id:string;itemId:number;quantity:number;bagIncrease?:boolean;rareCategory?:RareDropCategory}[]=[];
   private coverage=new Map<string,{baseEnd:number|null;spans:Span[]}>();
   private cachedDay='';
   private dayByCharacter=new Map<string,NonNullable<LiveStreamState['taskbarDay']>>();
@@ -151,30 +155,34 @@ export class CompactAutoFarmStore extends CompactFarmView{
   }
   private transaction(action:()=>void):void{const previous=this.coverage;this.coverage=new Map(previous);this.db.exec('BEGIN IMMEDIATE');try{action();this.db.exec('COMMIT');}catch(error){this.db.exec('ROLLBACK');this.coverage=previous;throw error;}}
   private changed():void{meta(this.db,'revision',Number(readMeta(this.db,'revision')??0)+1);}
-  override setLocalItemNames(names:Map<number,string>):void{super.setLocalItemNames(names);this.changed();}
   setPrice(input:FarmPriceInput):void{
     if(!input||typeof input!=='object'||Object.keys(input).some(key=>!['itemId','unitPrice'].includes(key))||!Number.isSafeInteger(input.itemId)||input.itemId<1||input.itemId>0xffffffff||input.unitPrice!==null&&(!Number.isFinite(input.unitPrice)||input.unitPrice<0||input.unitPrice>1e12))throw new Error('Geçerli eşya kimliği ve sıfır veya pozitif fiyat gerekli.');
     this.transaction(()=>{this.db.prepare('INSERT INTO autofarm_prices VALUES(?,?,?) ON CONFLICT(item_id) DO UPDATE SET unit_price=excluded.unit_price,updated_at=excluded.updated_at').run(input.itemId,input.unitPrice,new Date().toISOString());this.changed();});
   }
-  observe(parsed:ParsedReplay,observation:AutoFarmObservation,character:CharacterIdentity,categoryFor?:(id:number)=>RareDropCategory|undefined,selectedItems?:ReadonlySet<number>):ObservedPickup[]{
-    const pickups=new Map<string,ObservedPickup>();
+  observe(parsed:ParsedReplay,observation:AutoFarmObservation,character:CharacterIdentity,categoryFor?:(id:number)=>RareDropCategory|undefined,onCorrection?:(owner:string,id:string)=>void):BagPickup[]{
+    character=bagOwner(parsed.summary,character);
+    const pickups=new Map<string,BagPickup>();
+    const corrections=new Set<string>();
     let catalog:ReturnType<CompactAutoFarmStore['catalogLookup']>|undefined;
     if(observation.recordingReset)this.lastByStream.delete(observation.streamId);
     if(['invalid','unsupported'].includes(parsed.status))return [];
-    const source=sourceKey(observation.sourcePath),strong=parsed.summary.startedAt!==null&&parsed.summary.playerId!==null&&parsed.summary.characterName!==null,recording=digest(strong?JSON.stringify([parsed.summary.startedAt,parsed.summary.playerId,parsed.summary.characterName]):`${source}:${observation.recordingId}`);
+    const source=sourceKey(observation.sourcePath),strong=!!parsed.summary.startedAt && Number.isSafeInteger(parsed.summary.playerId) && Number(parsed.summary.playerId)>0 && !!parsed.summary.characterName?.trim(),recording=digest(strong?JSON.stringify([parsed.summary.startedAt,parsed.summary.playerId,parsed.summary.characterName]):`${source}:${observation.recordingId}`);
     const previous=this.lastByStream.get(observation.streamId);
     if(previous && (previous.recording!==recording || previous.characterKey!==character.key || previous.source!==source))this.lastByStream.delete(observation.streamId);
     const anchor=replayClockBasis(parsed.summary.startedAt).anchorMs;let edge=Math.max(0,parsed.incremental?.delta?parsed.summary.durationMs:0);for(const event of parsed.events)if(Number.isFinite(event.timestamp))edge=Math.max(edge,event.timestamp);
     if(!Number.isSafeInteger(edge)||!character.key||character.key.length>512)throw new Error('Farm özeti için geçerli karakter ve Replay ilerlemesi gerekli.');
     let current=this.runtime.get(character.key);const saved=this.db.prepare('SELECT * FROM compact_farm_cursors WHERE character_key=?').get(character.key);
     let freshWindow=false;
+    const cutoffKey='overlap-cutoff:'+digest(character.key);
     if(!current||current.recording!==recording||observation.recordingReset){
       freshWindow=true;
       if(saved&&String(saved.recording_key)!==recording&&anchor!==null&&typeof saved.anchor_ms==='number'&&anchor<saved.anchor_ms)return [];
       const continuing=saved && saved.recording_key===recording && (strong || !observation.recordingReset);
       const frontier=continuing?Number(saved.seen_ms):edge;
       const coverage=typeof saved?.coverage_end_ms==='number'?saved.coverage_end_ms:null;
-      current={characterKey:character.key,recording,frontier,packetCount:continuing?Number(saved.packet_count):0,monitor:frontier,anchor,durationAnchor:anchor??Date.parse(observation.observedAt??new Date().toISOString())-edge,coverage,priorCoverage:continuing?null:coverage,settledTypes:new Map(),recent:new Map(),seen:new Map(),pending:new Map(),recoverUntil:continuing?frontier:-1,protectedFrontier:continuing?frontier:-1,status:'tracking'};
+      const savedCutoff=continuing?readMeta(this.db,cutoffKey):null;
+      const priorCoverage=continuing?(typeof savedCutoff==='string' && savedCutoff!==''?Number(savedCutoff):null):coverage;
+      current={characterKey:character.key,recording,frontier,packetCount:continuing?Number(saved.packet_count):0,monitor:frontier,anchor,durationAnchor:anchor??Date.parse(observation.observedAt??new Date().toISOString())-edge,coverage,priorCoverage,settledTypes:new Map(),recent:new Map(),seen:new Map(),pending:new Map(),recoverUntil:continuing?frontier:-1,protectedFrontier:continuing?frontier:-1,status:'tracking'};
       if(!continuing || observation.recordingReset)observation={...observation,bootstrap:true};
     }
     const entry={...current,settledTypes:new Map(current.settledTypes),recent:new Map(current.recent),seen:new Map(current.seen),pending:new Map(current.pending)},bootstrap=observation.bootstrap===true,oldEdge=entry.frontier,occurrences=new Map<string,number>();let alerts=[...this.alerts];
@@ -182,6 +190,7 @@ export class CompactAutoFarmStore extends CompactFarmView{
     const changedDays=new Set<string>(),zenyByDay=new Map<string,number>();
     const retired=new Map<string,RecentReceipt[]>();
     this.transaction(()=>{
+      if(freshWindow)meta(this.db,cutoffKey,entry.priorCoverage??'');
       this.db.prepare(`INSERT INTO compact_farm_characters VALUES(?,?,?,?) ON CONFLICT(character_key) DO UPDATE SET character_name=excluded.character_name,status='tracking',time_basis=CASE WHEN time_basis=excluded.time_basis THEN time_basis ELSE 'mixed' END`).run(character.key,character.name,'tracking',anchor===null?'observation-anchor':'replay-start');
       for(const event of parsed.events){
         if(!bootstrap && character.source!=='unassigned' && anchor!==null && event.eventType==='status' &&
@@ -203,14 +212,15 @@ export class CompactAutoFarmStore extends CompactFarmView{
         if(excluded(event)){
           if(accepted){
             this.db.prepare('UPDATE compact_farm_totals SET quantity=MAX(0,quantity-?) WHERE character_key=? AND day=? AND item_id=?').run(accepted.amount,character.key,accepted.day,accepted.itemId);
-            entry.recent.delete(id);alerts=alerts.filter(alert=>alert.id!==id);pickups.delete(id);
+            entry.recent.delete(id);alerts=alerts.filter(alert=>alert.id!==id);pickups.delete(id);corrections.add(id);
             if(accepted.day)changedDays.add(accepted.day);
             affectedStreams.add(accepted.streamId);
           }
           entry.pending.delete(id);continue;
         }
         if(event.rawData?.pendingInventory===true){if(event.actorId===parsed.summary.playerId&&Number.isSafeInteger(event.actorId)&&Number(event.actorId)>0&&edge-event.timestamp<=1500&&(!bootstrap&&event.timestamp>entry.monitor||bootstrap&&entry.recoverUntil>=event.timestamp&&entry.recoverUntil-event.timestamp<=1500))entry.pending.set(id,event.timestamp);continue;}
-        if(!isVerifiedLootIncoming(event,parsed.summary.playerId))continue;
+        if(!strong || character.source==='unassigned' || character.playerId!==parsed.summary.playerId ||
+          (anchor!==null && entry.priorCoverage!==null && anchor+event.timestamp<=entry.priorCoverage) || !verifiedBagIncrease(event,parsed.summary.playerId))continue;
         const confirmedAt=inventoryConfirmationTime(event)!,pending=entry.pending.has(id)&&oldEdge-event.timestamp<=1500;entry.pending.delete(id);
         if(entry.seen.has(id))continue;
         const alreadySettled=confirmedAt<entry.protectedFrontier||confirmedAt===entry.protectedFrontier&&entry.protectedFrontier>event.timestamp+500;
@@ -225,9 +235,8 @@ export class CompactAutoFarmStore extends CompactFarmView{
         if(packetCategory)meta(this.db,`rare-kind:${itemId}`,packetCategory);
         entry.recent.set(id,receipt);entry.seen.set(id,event.timestamp);
         if(day)changedDays.add(day);
-        alerts.push({characterKey:character.key,id,itemId,quantity:amount,...(category?{rareCategory:category}:{})});
-        const pickupKind=category??(selectedItems?.has(itemId)?'selected-item':undefined);
-        if(pickupKind)pickups.set(id,{id,itemId,itemName:String(imported?.name??name??referenceGameNames.items.get(itemId)??`Eşya #${itemId}`),quantity:amount,category:pickupKind});
+        alerts.push({characterKey:character.key,id,itemId,quantity:amount,bagIncrease:true,...(category?{rareCategory:category}:{})});
+        pickups.set(id,{id,itemId,itemName:itemDisplayName(itemId,this.names,imported?.name ?? referenceGameNames.items.get(itemId)),quantity:amount,category:category??'ordinary'});
         affectedStreams.add(receipt.streamId);
       }
       for(const [day,amount] of zenyByDay){
@@ -281,6 +290,7 @@ export class CompactAutoFarmStore extends CompactFarmView{
       else this.lastByStream.delete(streamId);
     }
     if(this.alerts.length>2048)this.alerts.splice(0,this.alerts.length-2048);
+    for(const id of corrections)onCorrection?.(character.key,id);
     return [...pickups.values()];
   }
   private recordDuration(entry:Runtime,from:number,to:number):void{
@@ -347,10 +357,10 @@ export class CompactAutoFarmStore extends CompactFarmView{
     this.dayByCharacter.set(key,result);
     return result;
   }
-  attachTaskbarDailyLoot(streams: Pick<LiveStreamState, 'character' | 'recentLoot' | 'lastLoot' | 'dailyLoot' | 'taskbarDay'>[], date=killDailyDate()):void {
+  attachTaskbarDailyLoot(streams: (Pick<LiveStreamState, 'character' | 'recentLoot' | 'lastLoot' | 'dailyLoot' | 'taskbarDay'> & Partial<Pick<LiveStreamState,'summary'>>)[], date=killDailyDate()):void {
     if (!streams.length) return;
     if(this.cachedDay!==date){this.cachedDay=date;this.dayByCharacter.clear();}
-    const keys=new Set(streams.map(stream=>stream.character?.key));
+    const keys=new Set(streams.map(stream=>stream.character&&bagOwner(stream.summary,stream.character).key));
     for(const key of this.dayByCharacter.keys())if(!keys.has(key))this.dayByCharacter.delete(key);
     for (const stream of streams) {
       if (!stream.character?.key || stream.character.source === 'unassigned') {
@@ -358,7 +368,7 @@ export class CompactAutoFarmStore extends CompactFarmView{
         delete stream.taskbarDay;
         continue;
       }
-      const day=this.taskbarDay(stream.character.key,date);
+      const day=this.taskbarDay(bagOwner(stream.summary,stream.character).key,date);
       stream.taskbarDay=day;
       const itemQuantities: Record<number, number> = {};
       const items = stream.recentLoot?.items ?? (stream.lastLoot ? [stream.lastLoot] : []);
@@ -368,7 +378,7 @@ export class CompactAutoFarmStore extends CompactFarmView{
       stream.dailyLoot = {date, totalQuantity: day.items.reduce((sum,item)=>sum+item.quantity,0), itemQuantities};
     }
   }
-  snapshot():AutoFarmState{const prices=this.prices(),items=this.items(null,null,prices),characters=this.characters(null,prices);return{revision:Number(readMeta(this.db,'revision')??0),status:characters.some(character=>character.status==='tracking')?'tracking':characters.at(-1)?.status??'waiting',items,characters,totals:this.totals(items,'*',null,items.length>0),prices,notice:'Yalnız karakter, gün ve eşya toplamları saklanır. Eşya olay geçmişi tutulmaz; tutarlar güncel ortak fiyat tahminidir.'};}
+  snapshot():AutoFarmState{const prices=this.prices(),items=this.items(null,null,prices),characters=this.characters(null,prices);return{revision:this.viewRevision(),status:characters.some(character=>character.status==='tracking')?'tracking':characters.at(-1)?.status??'waiting',items,characters,totals:this.totals(items,'*',null,items.length>0),prices,notice:'Yalnız karakter, gün ve eşya toplamları saklanır. Eşya olay geçmişi tutulmaz; tutarlar güncel ortak fiyat tahminidir.'};}
   alertReceipts(characterKey:string):{id:string;itemId:number;quantity:number;value:number|null;verified:boolean}[]{const prices=new Map(this.prices().map(price=>[price.itemId,price.unitPrice]));return this.alerts.filter(alert=>alert.characterKey===characterKey).map(alert=>({...alert,value:prices.get(alert.itemId)==null?null:prices.get(alert.itemId)!*alert.quantity,verified:false}));}
   correctionPreview():AutoFarmCorrectionPreview{return{decoderRevision:3,priceBasis:'current-shared-prices',applied:false,candidates:[],totals:{candidateCount:0,quantity:0,knownCurrentValue:0,currentEstimatedValue:0,unpricedQuantity:0},notice:'Ayrıntılı eşya geçmişi saklanmadığı için geçmiş olay incelemesi bulunmuyor.'};}
   invalidate():void{this.changed();}
@@ -381,6 +391,6 @@ export class CompactFinanceDailyStore extends CompactFarmView{
     const query=value as {date:unknown;characterKey?:unknown};if(!isKillDailySelectableDate(query.date))throw new Error('Günlük finans tarihi geçersiz.');
     const key=query.characterKey??null;if(key!==null&&(typeof key!=='string'||!key.length||key.length>512||/[\u0000-\u001f\u007f]/.test(key)))throw new Error('Finans karakter seçimi geçersiz.');
     const date=query.date,prices=this.prices(),items=this.items(date,key,prices),characters=this.characters(date,prices),days=Array.from({length:7},(_,index)=>{const day=shiftKillDailyDate(date,index-6),totals=this.totals(this.items(day,key,prices),day,key);return{date:day,quantity:totals.quantity,knownValue:totals.knownValue,partial:totals.partial,durationMs:totals.durationMs,durationPartial:this.duration(day,key).partial};});
-    return{date,timeZone:'Europe/Istanbul',priceBasis:'current-shared-prices',days,undatedQuantity:this.items('',key,prices).reduce((sum,item)=>sum+item.quantity,0),durationPartial:this.duration(date,key).partial,revision:Number(readMeta(this.db,'revision')??0),status:characters.some(character=>character.status==='tracking')?'tracking':characters.at(-1)?.status??'waiting',items,characters,totals:this.totals(items,date,key),prices,notice:'Günlük karakter ve eşya toplamları Türkiye saatine göre saklanır; saatli olay geçmişi tutulmaz. Tarihi bilinmeyen miktarlar yalnız Tümü görünümündedir.'};
+    return{date,timeZone:'Europe/Istanbul',priceBasis:'current-shared-prices',days,undatedQuantity:this.items('',key,prices).reduce((sum,item)=>sum+item.quantity,0),durationPartial:this.duration(date,key).partial,revision:this.viewRevision(),status:characters.some(character=>character.status==='tracking')?'tracking':characters.at(-1)?.status??'waiting',items,characters,totals:this.totals(items,date,key),prices,notice:'Günlük karakter ve eşya toplamları Türkiye saatine göre saklanır; saatli olay geçmişi tutulmaz. Tarihi bilinmeyen miktarlar yalnız Tümü görünümündedir.'};
   }
 }

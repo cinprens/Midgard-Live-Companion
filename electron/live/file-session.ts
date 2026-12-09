@@ -14,14 +14,19 @@ type Region={start:number;end:number;closed:boolean};
 type Bootstrap={header:ArrayBuffer;sections:{type:number;data:Uint8Array;offset:number}[];regions:Region[];seed:string;recordedKey:string};
 type Handle=Awaited<ReturnType<typeof open>>;
 
+/** Small in-memory resume token. The parser state is reconstructed only from matching file bytes. */
+export interface ReplayCheckpoint {
+  sourcePath:string;identity:string;signature:string;size:number;recordedKey:string;seed:string;
+  regions:Region[];streamDigest:string;bytesRead:number;sequence:number;
+}
 export interface BridgeMeta {
   signature:string;size:number;fileSize:number;readPosition:number;bytesReadTotal:number;
   hash:string;verifiedHash?:string;reset:boolean;recordingReset:boolean;initial:boolean;changed:boolean;
   catchingUp:boolean;sequence:number;
 }
-export interface BridgeRunResult extends BridgeMeta {pending:boolean;diagnostics?:string[];workerMemory?:{heapUsedBytes:number;externalBytes:number;peakHeapUsedBytes:number;peakExternalBytes:number};}
+export interface BridgeRunResult extends BridgeMeta {pending:boolean;checkpoint?:ReplayCheckpoint;diagnostics?:string[];workerMemory?:{heapUsedBytes:number;externalBytes:number;peakHeapUsedBytes:number;peakExternalBytes:number};}
 export interface FileSessionOptions {batchBytes?:number;maxMetadataBytes?:number;}
-export interface BridgeRunRequest {streamId:string;sourcePath:string;filename:string;verify?:boolean;}
+export interface BridgeRunRequest {streamId:string;sourcePath:string;filename:string;verify?:boolean;checkpoint?:ReplayCheckpoint;}
 export type BridgeBatchHandler=(parsed:ParsedReplay,meta:BridgeMeta)=>Promise<void>;
 
 class PendingReplay extends Error {}
@@ -118,7 +123,56 @@ export class ReplayFileSession {
     }
     return{raw:raw.digest('hex'),stream:stream.digest('hex')};
   }
+  // Open Skadi recordings can reserve zero-filled space after the last frame.
+  // Keep the cursor on that boundary: the writer may fill it without growing the file.
+  private async readOpenFrames(handle:Handle,at:number,end:number,signal:AbortSignal):Promise<Uint8Array<ArrayBuffer>>{
+    const bytes=await this.read(handle,at,Math.min(this.batchBytes,end-at),signal);
+    const view=new DataView(bytes.buffer);
+    let offset=0;
+    while(offset+10<=bytes.length){
+      const size=view.getUint16(offset+8,true);
+      if(size<2){
+        if(offset)break;
+        if(size!==0||bytes.some(byte=>byte!==0))throw new Error('Replay paket uzunluğu en az 2 byte olmalıdır.');
+        for(let pos=at+bytes.length;pos<end;pos+=this.batchBytes){
+          const rest=await this.read(handle,pos,Math.min(this.batchBytes,end-pos),signal);
+          if(rest.some(byte=>byte!==0))throw new Error('Replay paket uzunluğu en az 2 byte olmalıdır.');
+        }
+        break;
+      }
+      const frameBytes=10+size;
+      if(offset+frameBytes>bytes.length){
+        if(!offset && at+frameBytes<=end)return this.read(handle,at,frameBytes,signal);
+        break;
+      }
+      offset+=frameBytes;
+    }
+    return offset===bytes.length?bytes:bytes.slice(0,offset);
+  }
   private hash():string{return createHash('sha256').update(this.seed??'').update(this.streamHash.copy().digest()).digest('hex');}
+  private async restore(handle:Handle,bootstrap:Bootstrap,saved:ReplayCheckpoint,filename:string,signal:AbortSignal):Promise<boolean>{
+    if(saved.seed!==bootstrap.seed||saved.regions.length!==bootstrap.regions.length)return false;
+    const fits=saved.regions.every((old,i)=>{
+      const region=bootstrap.regions[i];
+      return old.start===region.start&&(i===saved.regions.length-1?old.end<=region.end:old.end===region.end);
+    });
+    if(!fits)return false;
+    const parser=new IncrementalReplayParser(bootstrap,filename),hash=createHash('sha256');
+    for(const region of saved.regions){
+      for(let at=region.start;at<region.end;at+=this.batchBytes){
+        const bytes=await this.read(handle,at,Math.min(this.batchBytes,region.end-at),signal);
+        hash.update(bytes);
+        if(parser.push(bytes.buffer,{closed:false}).status==='invalid')return false;
+      }
+    }
+    if(hash.copy().digest('hex')!==saved.streamDigest)return false;
+    // Recreate the same acknowledged EOF state, including a partial frame or a pending bag receipt.
+    parser.push(new ArrayBuffer(0),{closed:saved.regions.every(region=>region.closed)});
+    this.parser=parser;this.streamHash=hash;this.seed=saved.seed;
+    this.regions=saved.regions;this.cursors=saved.regions.map(region=>region.end);
+    this.sequence=saved.sequence;this.previousSignature=saved.signature;
+    return true;
+  }
   async run(request:BridgeRunRequest,signal:AbortSignal,onBatch:BridgeBatchHandler,onProgress?:()=>void):Promise<BridgeRunResult>{
     if(signal.aborted)throw new Error('İşlem durduruldu.');
     const canonical=await realpath(request.sourcePath);
@@ -126,10 +180,21 @@ export class ReplayFileSession {
     const handle=await open(request.sourcePath,'r');this.progress=onProgress;
     let info=await handle.stat(),currentSignature=signature(info),changed=currentSignature!==this.previousSignature,reset=false,recordingReset=false;
     let initial=this.initialBoundary!==null,caughtUp=false;
-    const meta=():BridgeMeta=>({signature:currentSignature,size:info.size,fileSize:info.size,readPosition:caughtUp?info.size:Math.max(0,...this.cursors),bytesReadTotal:this.bytesRead,hash:this.hash(),verifiedHash:this.verifiedSignature===currentSignature?this.verifiedHash:undefined,reset,recordingReset,initial,changed,catchingUp:!caughtUp,sequence:this.sequence});
+    const readPosition=()=>caughtUp
+      ?info.size-this.regions.reduce((remaining,region,i)=>remaining+region.end-this.cursors[i],0)
+      :Math.max(0,...this.cursors);
+    const meta=():BridgeMeta=>({signature:currentSignature,size:info.size,fileSize:info.size,readPosition:readPosition(),bytesReadTotal:this.bytesRead,hash:this.hash(),verifiedHash:this.verifiedSignature===currentSignature?this.verifiedHash:undefined,reset,recordingReset,initial,changed,catchingUp:!caughtUp,sequence:this.sequence});
     try{
       if(!info.isFile())throw new Error('Replay kaynağı bir dosya değil.');
       const bootstrap=await this.bootstrap(handle,info,signal);
+      const saved=request.checkpoint;
+      if(this.sourceIdentity===null&&saved&&samePath(saved.sourcePath,request.sourcePath)){
+        this.sourceIdentity=saved.identity;this.sourcePath=saved.sourcePath;this.recordedKey=saved.recordedKey;
+        this.previousSize=saved.size;this.bytesRead+=saved.bytesRead;
+        if(saved.identity===identity(info)&&info.size>=saved.size&&await this.restore(handle,bootstrap,saved,request.filename,signal)){
+          changed=currentSignature!==saved.signature;
+        }
+      }
       const identityChanged=this.sourceIdentity!==null&&(this.sourceIdentity!==identity(info)||!samePath(this.sourcePath!,request.sourcePath));
       const truncated=this.sourceIdentity!==null&&info.size<this.previousSize;
       let rebuild=!this.parser||identityChanged||truncated||this.seed!==bootstrap.seed||this.layoutChanged(bootstrap.regions);
@@ -147,12 +212,14 @@ export class ReplayFileSession {
         this.sequence=0;this.initialBoundary=info.size;initial=true;
         this.verifiedSignature=null;this.verifiedHash=undefined;
       }else this.regions=bootstrap.regions;
-      const hadNewBytes=this.regions.some((region,index)=>this.cursors[index]<region.end);
+      let hadNewBytes=false;
       for(let index=0;index<this.regions.length;index++){
         const region=this.regions[index];
         while(this.cursors[index]<region.end){
           const at=this.cursors[index],length=Math.min(this.batchBytes,region.end-at);
-          const bytes=await this.read(handle,at,length,signal);
+          const bytes=region.closed?await this.read(handle,at,length,signal):await this.readOpenFrames(handle,at,region.end,signal);
+          if(!bytes.length)break;
+          hadNewBytes=true;
           this.streamHash.update(bytes);this.cursors[index]+=bytes.byteLength;
           const parsed=this.parser!.push(bytes.buffer,{closed:false});this.sequence++;
           if(signal.aborted)throw new Error('İşlem durduruldu.');
@@ -178,7 +245,9 @@ export class ReplayFileSession {
         this.verifiedHash=checked.raw;this.verifiedSignature=currentSignature;
       }
       this.previousSize=info.size;this.previousSignature=currentSignature;this.initialBoundary=null;
-      return{...meta(),pending:false};
+      return{...meta(),pending:false,checkpoint:{sourcePath:request.sourcePath,identity:identity(info),signature:currentSignature,
+        size:info.size,recordedKey:bootstrap.recordedKey,seed:bootstrap.seed,regions:this.regions.map((region,index)=>({...region,end:this.cursors[index]})),
+        streamDigest:this.streamHash.copy().digest('hex'),bytesRead:this.bytesRead,sequence:this.sequence}};
     }catch(error){
       if(error instanceof PendingReplay)return{...meta(),pending:true,diagnostics:[error.message]};
       throw error;

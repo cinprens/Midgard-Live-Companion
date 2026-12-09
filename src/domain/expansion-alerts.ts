@@ -18,10 +18,12 @@ export interface ExpansionNotification {
 }
 export interface AlertExperienceTrack { level: number | null; percent: number | null; status: string; lastGainAt: number | null; }
 export interface AlertSignals {
+  ownerKey?:string;
   characterKey: string; character: string; streamId: string; recordingId?: string; now: number;
   experience?: {base: AlertExperienceTrack; job: AlertExperienceTrack; liveVerified: boolean} | null;
   netPerHour?: number | null; financeVerified?: boolean;
-  receipts?: {id:string;itemId:number;quantity:number;value:number|null;verified:boolean;rareCategory?:'card'|'costume'}[];
+  nameForItem?:(itemId:number)=>string;
+  receipts?: {id:string;itemId:number;quantity:number;value:number|null;verified:boolean;bagIncrease?:boolean;rareCategory?:'card'|'costume'}[];
 }
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 export function defaultCharacterAlerts(): CharacterAlertPreferences {
@@ -65,9 +67,10 @@ export class ExpansionAlertManager {
   }
   observeSignals(input:AlertSignals,global:AlertPreferences):ExpansionNotification[]{
     const config=this.settings.get(input.characterKey)??defaultCharacterAlerts(),prefs=this.effective(input.characterKey,global);
-    let previous=this.signals.get(input.characterKey);
+    const owner=input.ownerKey??input.characterKey;
+    let previous=this.signals.get(owner);
     const baseline=!previous || previous.streamId!==input.streamId || (input.recordingId!==undefined && previous.recordingId!==input.recordingId);
-    if(baseline){previous={streamId:input.streamId,recordingId:input.recordingId,baseLevel:null,jobLevel:null,base90:false,job90:false,goal:false,idle:false,receiptIds:new Set(),cooldowns:{}};this.signals.set(input.characterKey,previous);}
+    if(baseline){previous={streamId:input.streamId,recordingId:input.recordingId,baseLevel:null,jobLevel:null,base90:false,job90:false,goal:false,idle:false,receiptIds:new Set(),cooldowns:{}};this.signals.set(owner,previous);}
     const state=previous!,out:ExpansionNotification[]=[];
     const push=(type:ExpansionAlertKind,message:string,soundKind:AlertKind,receiptAlreadyAnnounced=false)=>{
       if(baseline||!config.enabled[type]||(state.cooldowns[type]!==undefined&&input.now-state.cooldowns[type]!<config.cooldownSeconds*1000))return;
@@ -97,9 +100,10 @@ export class ExpansionAlertManager {
       for(const receipt of input.receipts){
         if(state.receiptIds.has(receipt.id))continue;state.receiptIds.add(receipt.id);
         if((receipt.verified||config.allowEstimated)&&receipt.value!==null){
-          const hasLootAlert=!!receipt.rareCategory||targetIsActive(prefs,{type:'item',id:receipt.itemId})||usesSelectedItemSound(receipt.itemId,prefs,global);
-          if(receipt.value>0)push('valuable-item',`${input.character}: Değerlenen eşya kazanımı #${receipt.itemId} (${new Intl.NumberFormat('tr-TR').format(receipt.value)} Zeny).`,'card',hasLootAlert);
-          if(receipt.value>=config.itemValueThreshold)push('item-value',`${input.character}: #${receipt.itemId} eşya değeri belirlediğin eşiğe ulaştı.`,'card',hasLootAlert);
+          const item=input.nameForItem?.(receipt.itemId)??`#${receipt.itemId}`;
+          const hasLootAlert=(receipt.bagIncrease===true && prefs.inventoryLootSound) || !!receipt.rareCategory||targetIsActive(prefs,{type:'item',id:receipt.itemId})||usesSelectedItemSound(receipt.itemId,prefs,global);
+          if(receipt.value>0)push('valuable-item',`${input.character}: Değerlenen eşya kazanımı ${item} (${new Intl.NumberFormat('tr-TR').format(receipt.value)} Zeny).`,'card',hasLootAlert);
+          if(receipt.value>=config.itemValueThreshold)push('item-value',`${input.character}: ${item} eşya değeri belirlediğin eşiğe ulaştı.`,'card',hasLootAlert);
         }
       }
       // The host supplies a bounded recent receipt list; retain only its IDs.

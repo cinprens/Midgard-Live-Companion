@@ -1,6 +1,7 @@
 import {afterEach,describe,expect,it} from 'vitest';
 import {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
+import {DiscordEvents} from '../electron/discord-events';
 import {COMPACT_FARM_SCHEMA,CompactAutoFarmStore,CompactFinanceDailyStore,migrateCompactFarm} from '../electron/compact-farm-store';
 import {emptySummary,type ParsedReplay,type ReplayEvent} from '../src/parser';
 import type {LiveStreamState} from '../src/shared/types';
@@ -10,7 +11,7 @@ const who={key:'recorded:42',name:'Alpha',source:'recorded' as const,playerId:42
 const start='2026-11-04T23:59:00';
 const metadata={sourcePath:'C:/synthetic/source.rrf',streamId:'source',hash:'ignored',recordingId:'recording',observedAt:'2026-11-05T10:00:00Z'};
 function replay(events:ReplayEvent[],edge=events.reduce((n,event)=>Math.max(n,event.timestamp),0),startedAt:string|null=start):ParsedReplay{return{filename:'SYNTHETIC.rrf',format:'RRF',version:5,status:'partial',profile:'rrf-v5-latam',compatibility:'skadi-unverified',diagnostics:[],unknownPackets:[],events,packetCount:Math.ceil(edge/10),summary:{...emptySummary(),startedAt,playerId:42,characterName:'Alpha',durationMs:edge},incremental:{delta:true,sequence:1,recordingStart:false,eventCount:events.length}};}
-function incoming(timestamp:number,amount=2,itemId=501,weightTimestamp=timestamp+100):ReplayEvent{return{id:`SECRET_RECEIPT_ID_${timestamp}`,timestamp,eventType:'item-obtained',actorId:42,itemId,amount,confidence:'certain',rawData:{inventoryAction:'incoming',parserProof:'source-defined-add-delta',quantitySemantics:'added-delta',inventoryBaseline:false,inventorySource:'unknown',inventoryHistoryReliable:true,slot:5,inventoryOccurrence:1,inventoryWeightProof:{kind:'own-weight-increase',ownerActorId:42,before:100,after:120,receiptTimestamp:timestamp,weightTimestamp,confirmedAt:Math.max(timestamp+500,weightTimestamp),scope:'receipt-batch'}}};}
+function incoming(timestamp:number,amount=2,itemId=501,weightTimestamp=timestamp+100):ReplayEvent{return{id:`SECRET_RECEIPT_ID_${timestamp}`,timestamp,eventType:'item-obtained',actorId:42,itemId,amount,confidence:'certain',rawData:{inventoryAction:'incoming',parserProof:'source-defined-add-delta',quantitySemantics:'added-delta',inventoryBaseline:false,inventorySource:'unknown',inventoryHistoryReliable:true,slot:5,beforeAmount:5,bagAmountAfter:5+amount,inventoryOccurrence:1,inventoryWeightProof:{kind:'own-weight-increase',ownerActorId:42,before:100,after:120,receiptTimestamp:timestamp,weightTimestamp,confirmedAt:Math.max(timestamp+500,weightTimestamp),scope:'receipt-batch'}}};}
 const pending=(timestamp:number):ReplayEvent=>({...incoming(timestamp),eventType:'inventory-ack',rawData:{pendingInventory:true,slot:5,inventoryOccurrence:1}});
 function fixture(){const db=new DatabaseSync(':memory:');db.exec(COMPACT_FARM_SCHEMA);cleanup.push(()=>db.close());const farm=new CompactAutoFarmStore(db),daily=new CompactFinanceDailyStore(db);return{db,farm,daily};}
 function baseline(farm:CompactAutoFarmStore,startedAt:string|null=start){farm.observe(replay([],0,startedAt),{...metadata,bootstrap:true},who);}
@@ -89,20 +90,42 @@ describe('compact live farm totals without event storage',()=>{
     Object.assign(card.rawData!,{itemType:6});
     Object.assign(storage.rawData!,{inventorySource:'storage'});
     const input=replay([card,item,storage,incoming(1140,1,600)],1800);
-    const selection=new Set([4317,603]);
-    expect(farm.observe(input,metadata,who,undefined,selection)).toMatchObject([
-      {category:'card',itemId:4317},{category:'selected-item',itemId:603,quantity:2}]);
-    expect(farm.observe(input,metadata,who,undefined,selection)).toEqual([]);
+    expect(farm.observe(input,metadata,who)).toMatchObject([
+      {category:'card',itemId:4317},{category:'ordinary',itemId:603,quantity:2},{category:'ordinary',itemId:600,quantity:1}]);
+    expect(farm.observe(input,metadata,who)).toEqual([]);
   });
-  it('uses a reference label without turning a receipt into a rare drop',()=>{
-    const {farm,db}=fixture();baseline(farm);
-    expect(farm.observe(replay([incoming(100,1,4001)],800),metadata,who)).toEqual([]);
-    const row=farm.snapshot().items.find(item=>item.itemId===4001);
-    expect(row?.itemName).toBe('Poring Card');
-    expect(row?.rareCategory).toBeUndefined();
-    expect(db.prepare('SELECT item_name FROM compact_farm_totals WHERE item_id=4001').get()?.item_name).toBeNull();
-    const confirmed=incoming(1200,1,4001);Object.assign(confirmed.rawData!,{itemType:6});
-    expect(farm.observe(replay([confirmed],1900),metadata,who)).toMatchObject([{itemName:'Poring Card',category:'card'}]);
+  it('chimes after committed personal bag increases and stays silent for baselines, copied receipts, transfers and other actors',()=>{
+    const {farm}=fixture();
+    const gain=(time:number,id:number)=>{
+      const event=incoming(time,2,id);
+      Object.assign(event.rawData!,{beforeAmount:8,bagAmountAfter:10});
+      return event;
+    };
+    const old=gain(100,501);
+    expect(farm.observe(replay([old],700),{...metadata,bootstrap:true},who)).toEqual([]);
+    const own=gain(1100,645), foreign=gain(1120,611),missing=gain(1130,502),transfer=gain(1140,503),card=gain(1150,61234),emptySlot=gain(1160,972);
+    foreign.actorId=99;
+    missing.rawData!.bagAmountAfter=8;
+    transfer.rawData!.inventorySource='storage';
+    card.rawData!.itemType=6;
+    Object.assign(emptySlot.rawData!,{beforeAmount:null,bagAmountAfter:2});
+    const input=replay([own,foreign,missing,transfer,card,emptySlot],1900);
+    const receipts=farm.observe(input,metadata,who);
+    expect(receipts.map(r=>[r.category,r.itemId])).toEqual([['ordinary',645],['card',61234],['ordinary',972]]);
+    expect(farm.snapshot().items.map(i=>[i.itemId,i.quantity])).toEqual([[645,2],[972,2],[61234,2]]);
+    expect(farm.observe(input,{...metadata,sourcePath:'C:/synthetic/copy.rrf',streamId:'copy'},who)).toEqual([]);
+  });
+  it('skips time already covered by an overlapping recording even if the reader restarts before catching up',()=>{
+    const {db,farm}=fixture();baseline(farm);
+    farm.observe(replay([incoming(2000)],10000),metadata,who);
+    const next='2026-11-04T23:59:05';
+    farm.observe(replay([],0,next),{...metadata,recordingReset:true},who);
+    farm.close();
+    const reopened=new CompactAutoFarmStore(db);
+    reopened.observe(replay([],0,next),{...metadata,bootstrap:true},who);
+    const receipts=reopened.observe(replay([incoming(3000),incoming(6000)],7000,next),metadata,who);
+    expect(receipts).toHaveLength(1);
+    expect(reopened.snapshot().totals.quantity).toBe(4);
   });
   it('emits one rare pickup per new personal receipt across overlapping streams',()=>{
     const{farm}=fixture();
@@ -112,7 +135,7 @@ describe('compact live farm totals without event storage',()=>{
     const oldCard=incoming(100,1,61234);Object.assign(oldCard.rawData!,{itemType:6});
     expect(farm.observe(replay([oldCard],650),metadata,who)).toEqual([]);
     const added=farm.observe(replay([card,costume,regular],1700),metadata,who);
-    expect(added).toMatchObject([{category:'card',itemId:61234,quantity:2},{category:'costume',itemId:56,quantity:1}]);
+    expect(added).toMatchObject([{category:'card',itemId:61234,quantity:2},{category:'costume',itemId:56,quantity:1},{category:'ordinary',itemId:4001,quantity:1}]);
     expect(added[0].id).not.toEqual(added[1].id);
     expect(farm.observe(replay([card,costume],1800),{...metadata,sourcePath:'C:/synthetic/copy.rrf'},who)).toEqual([]);
     const other={...incoming(1900,1,777),actorId:99},storage=incoming(1900,1,888),custom=incoming(1901,1,999);
@@ -120,12 +143,35 @@ describe('compact live farm totals without event storage',()=>{
     expect(farm.observe(replay([other,storage,custom],2500),metadata,who,id=>id===999?'costume':undefined)).toMatchObject([{itemId:999,category:'costume'}]);
     expect(farm.alertReceipts(who.key).find(r=>r.itemId===61234)).toMatchObject({rareCategory:'card'});
   });
+  it('uses catalog names for historical loot, finance and new Discord receipts while preserving old rows',()=>{
+    const {db,farm,daily}=fixture(),date='2026-11-04';
+    baseline(farm);
+    const insert=db.prepare('INSERT INTO compact_farm_totals VALUES(?,?,?,?,?)');
+    insert.run(who.key,date,4317,3,'Old cached name');
+    insert.run(who.key,date,4294967295,1,'�');
+    const before=db.prepare('SELECT * FROM compact_farm_totals ORDER BY item_id').all();
+    db.exec("CREATE TABLE item_database(item_id INTEGER,name TEXT,category TEXT);INSERT INTO item_database VALUES(4317,'Older imported name','Card')");
+    const names=new Map([[4317,'Mobster Card']]);
+    farm.setLocalItemNames(names);
+    daily.setLocalItemNames(names);
+    for(const view of [farm.snapshot(),daily.read({date,characterKey:who.key})]){
+      const expected=[[4317,'Mobster Card',3],[4294967295,'Eşya #4294967295',1]];
+      for(const rows of [view.items,view.characters[0].items])expect(rows.map(row=>[row.itemId,row.itemName,row.quantity])).toEqual(expected);
+    }
+    expect(db.prepare('SELECT * FROM compact_farm_totals ORDER BY item_id').all()).toEqual(before);
+    const batch=replay([incoming(100,2,4317)],1000);
+    const pickups=farm.observe(batch,metadata,who);
+    const discord=new DiscordEvents(),namesSent:string[]=[];
+    discord.observe(replay([],0),metadata,[],'Alpha');
+    discord.observe(batch,metadata,pickups,'Alpha',{instant:()=>{},map:()=>{},pickup:p=>namesSent.push(p.itemName)});
+    expect(namesSent).toEqual(['Mobster Card']);
+  });
   it('uses imported names and exact imported item categories for live scenes',()=>{
     const {db,farm}=fixture();baseline(farm);
     db.exec("CREATE TABLE item_database(item_id INTEGER,name TEXT,category TEXT);INSERT INTO item_database VALUES(4255,'Orc Lady Card','Card'),(7711,'Costume Voucher','Etc'),(8159,'Ribbon','Costume')");
     const output=farm.observe(replay([incoming(100,1,4255),incoming(200,1,7711),incoming(300,1,8159)],1000),metadata,who);
     expect(output.map(({itemName,category})=>({itemName,category}))).toEqual([
-      {itemName:'Orc Lady Card',category:'card'},{itemName:'Ribbon',category:'costume'},
+      {itemName:'Orc Lady Card',category:'card'},{itemName:'Costume Voucher',category:'ordinary'},{itemName:'Ribbon',category:'costume'},
     ]);
   });
   it('keeps only the newest accepted bag delta per live source, independent of totals and alerts',()=>{
@@ -282,7 +328,7 @@ describe('compact live farm totals without event storage',()=>{
     const{farm,daily}=fixture();baseline(farm);farm.observe(replay([incoming(59000,2),incoming(60000,3)],61000),metadata,who);farm.setPrice({itemId:501,unitPrice:10});
     expect(daily.read({date:'2026-11-04'}).totals).toMatchObject({quantity:2,knownValue:20});expect(daily.read({date:'2026-11-05'}).totals).toMatchObject({quantity:3,knownValue:30});
     farm.setPrice({itemId:501,unitPrice:0});expect(daily.read({date:'2026-11-05'}).totals.estimatedValue).toBe(0);farm.setPrice({itemId:501,unitPrice:null});expect(daily.read({date:'2026-11-05'}).totals.estimatedValue).toBeNull();
-    const unknown={...who,key:'undated'};farm.observe(replay([],0,null),{...metadata,sourcePath:'C:/unknown.rrf',bootstrap:true},unknown);farm.observe(replay([incoming(100,7)],601,null),{...metadata,sourcePath:'C:/unknown.rrf'},unknown);expect(farm.snapshot().totals.quantity).toBe(12);expect(daily.read({date:'2026-11-05'}).undatedQuantity).toBe(7);
+    const unknown={...who,key:'undated'};farm.observe(replay([],0,null),{...metadata,sourcePath:'C:/unknown.rrf',bootstrap:true},unknown);farm.observe(replay([incoming(100,7)],601,null),{...metadata,sourcePath:'C:/unknown.rrf'},unknown);expect(farm.snapshot().totals.quantity).toBe(5);expect(daily.read({date:'2026-11-05'}).undatedQuantity).toBe(0);
   });
   it('keeps elapsed totals on reopening, excludes gaps, and unions simultaneous character coverage',()=>{
     const{db,farm}=fixture();baseline(farm);const second={...who,key:'second'};farm.observe(replay([],0),{...metadata,sourcePath:'C:/second.rrf',bootstrap:true},second);
